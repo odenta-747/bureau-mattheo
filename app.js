@@ -1,0 +1,411 @@
+'use strict';
+
+// Clé publique : elle ne donne accès qu'aux fonctions protégées par ton code.
+const SUPABASE_URL = 'https://uniummzjbmoyiaodarzi.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_qmqV_2JILR7ZX25XMPOyrg_490e540H';
+const PIN_KEY = 'bureau.pin';
+const POMO_KEY = 'bureau.pomo';
+const MIN = 60_000;
+const DAY = 86_400_000;
+const FOCUS_MIN = 25;
+const SHORT_MIN = 5;
+const LONG_MIN = 15;
+const LONG_EVERY = 4;
+const RING = 2 * Math.PI * 52;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dayKey = (d) => d.toLocaleDateString('sv-SE');
+const fmtTime = (d) => d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const fmtDay = (d) => d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtHours = (min) => {
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return h ? `${h}h${m ? String(m).padStart(2, '0') : ''}` : `${m} min`;
+};
+const durMin = (s) => (new Date(s.ends_at) - new Date(s.starts_at)) / MIN;
+const workedMin = (s) => (s.done ? s.actual_min ?? durMin(s) : 0);
+const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const sum = (xs, f) => xs.reduce((acc, x) => acc + f(x), 0);
+
+let state = null;
+const charts = {};
+
+/* ---------- Données ---------- */
+
+async function rpc(fn, args) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: 'POST',
+    headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+  });
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = { message: text }; }
+  if (!res.ok) {
+    const err = new Error(body?.message ?? `Erreur ${res.status}`);
+    err.code = body?.code;
+    throw err;
+  }
+  return body;
+}
+
+async function askPin() {
+  const hasPin = await rpc('bureau_has_pin', {});
+  $('gate-title').textContent = hasPin ? 'Entre ton code' : 'Choisis ton code';
+  $('gate-help').textContent = hasPin
+    ? 'Il reste mémorisé sur cet appareil.'
+    : 'Première visite : choisis un code de 6 caractères minimum. Il protège tes données.';
+  $('gate-pin').autocomplete = hasPin ? 'current-password' : 'new-password';
+  $('gate').addEventListener('cancel', (e) => e.preventDefault());
+  $('gate').showModal();
+  return new Promise((resolve) => {
+    $('gate-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const pin = $('gate-pin').value;
+      try {
+        if (!hasPin) await rpc('bureau_set_pin', { p_pin: pin });
+        const data = await rpc('bureau_dashboard', { p_pin: pin });
+        localStorage.setItem(PIN_KEY, pin);
+        $('gate').close();
+        resolve(data);
+      } catch (err) {
+        $('gate-error').textContent = err.message;
+      }
+    };
+  });
+}
+
+async function load() {
+  const pin = localStorage.getItem(PIN_KEY);
+  try {
+    state = pin ? await rpc('bureau_dashboard', { p_pin: pin }) : await askPin();
+  } catch (err) {
+    if (err.code !== '28P01') throw err;
+    localStorage.removeItem(PIN_KEY);
+    state = await askPin();
+  }
+  render();
+}
+
+/* ---------- Rendu ---------- */
+
+function render() {
+  const now = new Date();
+  const subjects = new Map(state.subjects.map((s) => [s.id, s]));
+  renderHeader(now);
+  renderExams(now, subjects);
+  renderKpis(now);
+  renderSessions(now, subjects);
+  renderPomoOptions(now, subjects);
+  renderCharts(now, subjects);
+}
+
+function renderHeader(now) {
+  const h = now.getHours();
+  $('greeting').textContent = `${h < 12 ? 'Bonjour' : h < 18 ? 'Bon après-midi' : 'Bonsoir'} Matthéo`;
+  $('today-label').textContent = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+  if (state.recap) {
+    $('recap-body').textContent = state.recap.body;
+    $('recap-body').previousElementSibling.previousElementSibling.textContent =
+      `Récap du ${fmtDay(new Date(`${state.recap.day}T12:00:00`))}`;
+  }
+}
+
+function daysUntil(now, date) {
+  return Math.round((startOfDay(date) - startOfDay(now)) / DAY);
+}
+
+function renderExams(now, subjects) {
+  const upcoming = state.exams.filter((e) => new Date(e.starts_at) > now);
+  const label = (n) => (n === 0 ? "Aujourd'hui" : n === 1 ? 'Demain' : `J-${n}`);
+  const next = upcoming[0];
+  if (next) {
+    const d = new Date(next.starts_at);
+    $('next-exam').innerHTML = `<span class="big">${label(daysUntil(now, d))}</span>
+      <span class="what">${esc(next.title)}</span>${fmtDay(d)} · ${fmtTime(d)}`;
+  }
+  $('exam-list').innerHTML = upcoming.length
+    ? upcoming.map((e) => {
+      const d = new Date(e.starts_at);
+      const color = subjects.get(e.subject_id)?.color;
+      return `<li class="exam" style="--c:${esc(color)}"><span class="j">${label(daysUntil(now, d))}</span>
+        <b>${esc(e.title)}</b><span class="muted small">${fmtDay(d)} · ${fmtTime(d)}</span></li>`;
+    }).join('')
+    : '<li class="empty">Aucun contrôle prévu. Donne-les à Claude avec /planning.</li>';
+}
+
+function renderKpis(now) {
+  const today = startOfDay(now);
+  const monday = addDays(today, -((today.getDay() + 6) % 7));
+  const all = state.sessions;
+  const week = all.filter((s) => new Date(s.starts_at) >= monday);
+  const target = sum(state.subjects, (s) => s.weekly_target_min);
+  $('kpi-week').textContent = fmtHours(sum(week, workedMin));
+  $('kpi-week-sub').textContent = `sur ${fmtHours(target)} visées`;
+
+  const past7 = all.filter((s) => new Date(s.ends_at) <= now && new Date(s.ends_at) > addDays(now, -7));
+  const done7 = past7.filter((s) => s.done).length;
+  $('kpi-rate').textContent = past7.length ? `${Math.round((100 * done7) / past7.length)} %` : '—';
+  $('kpi-rate-sub').textContent = `${done7} / ${past7.length} séances`;
+
+  const doneDays = new Set(all.filter((s) => s.done).map((s) => dayKey(new Date(s.starts_at))));
+  let day = doneDays.has(dayKey(today)) ? today : addDays(today, -1);
+  let streak = 0;
+  while (doneDays.has(dayKey(day))) { streak += 1; day = addDays(day, -1); }
+  $('kpi-streak').textContent = `${streak} 🔥`;
+
+  const todays = all.filter((s) => dayKey(new Date(s.starts_at)) === dayKey(today));
+  $('kpi-today').textContent = fmtHours(sum(todays, workedMin));
+  $('kpi-today-sub').textContent = `sur ${fmtHours(sum(todays, durMin))} prévues`;
+}
+
+function sessionItem(s, subjects, showDay) {
+  const subject = subjects.get(s.subject_id);
+  const start = new Date(s.starts_at);
+  const tasks = (s.tasks ?? []).map((t) => `<li>${esc(t)}</li>`).join('');
+  return `<li class="session${s.done ? ' done' : ''}" data-id="${esc(s.id)}" style="--c:${esc(subject?.color)}">
+    <input type="checkbox" ${s.done ? 'checked' : ''} aria-label="Marquer « ${esc(s.title)} » comme faite">
+    <div>
+      <div class="s-title">${esc(s.title)}</div>
+      <div class="s-meta">${esc(subject?.name)}${s.objective ? ` · ${esc(s.objective)}` : ''}</div>
+      ${tasks ? `<ul class="s-tasks">${tasks}</ul>` : ''}
+    </div>
+    <div class="s-right">${showDay ? `${fmtDay(start)}<br>` : ''}${fmtTime(start)} – ${fmtTime(new Date(s.ends_at))}
+      ${s.pomodoros ? `<br>🍅 × ${s.pomodoros}` : ''}${s.done && s.actual_min != null ? `<br>✅ ${fmtHours(s.actual_min)}` : ''}</div>
+  </li>`;
+}
+
+function renderSessions(now, subjects) {
+  const today = dayKey(now);
+  const todays = state.sessions.filter((s) => dayKey(new Date(s.starts_at)) === today);
+  const late = state.sessions.filter((s) => !s.done
+    && new Date(s.ends_at) < startOfDay(now) && new Date(s.starts_at) > addDays(now, -7));
+  $('today-list').innerHTML = todays.length
+    ? todays.map((s) => sessionItem(s, subjects, false)).join('')
+    : '<li class="empty">Rien de prévu aujourd\'hui. Profite ou lance /planning 😉</li>';
+  $('late-wrap').hidden = !late.length;
+  $('late-list').innerHTML = late.map((s) => sessionItem(s, subjects, true)).join('');
+}
+
+function askMinutes(session) {
+  const dialog = $('done-dialog');
+  $('done-title').textContent = session.title;
+  $('done-minutes').value = pomoLog()[session.id] || Math.round(durMin(session));
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'ok' ? Number($('done-minutes').value) : null);
+    }, { once: true });
+  });
+}
+
+async function setDone(id, done) {
+  const session = state.sessions.find((s) => s.id === id);
+  if (!session) return;
+  const minutes = done ? await askMinutes(session) : null;
+  if (done && minutes === null) { render(); return; }
+  try {
+    await rpc('bureau_mark', { p_pin: localStorage.getItem(PIN_KEY), p_id: id, p_done: done, p_minutes: minutes });
+    state = { ...state, sessions: state.sessions.map((s) => (s.id === id ? { ...s, done, actual_min: minutes } : s)) };
+    toast(done ? 'Bravo, séance validée ✅' : 'Séance remise à faire');
+  } catch (err) {
+    toast(`Échec : ${err.message}`);
+  }
+  render();
+}
+
+/* ---------- Graphiques ---------- */
+
+function drawChart(id, config) {
+  charts[id]?.destroy();
+  charts[id] = new Chart($(id), config);
+}
+
+function renderCharts(now, subjects) {
+  if (!window.Chart) return;
+  Chart.defaults.font.family = 'Inter, system-ui, sans-serif';
+  Chart.defaults.color = '#6b7080';
+  Chart.defaults.plugins.legend.labels.boxWidth = 12;
+  const grid = { color: '#f1ede6' };
+
+  const days = Array.from({ length: 14 }, (_, i) => addDays(startOfDay(now), i - 13));
+  const perDay = days.map((d) => {
+    const list = state.sessions.filter((s) => dayKey(new Date(s.starts_at)) === dayKey(d));
+    const due = list.filter((s) => s.done || new Date(s.ends_at) <= now);
+    return {
+      label: d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }),
+      planned: sum(list, durMin) / 60,
+      done: sum(list, workedMin) / 60,
+      rate: due.length ? Math.round((100 * due.filter((s) => s.done).length) / due.length) : null,
+    };
+  });
+
+  drawChart('chart-hours', {
+    type: 'bar',
+    data: {
+      labels: perDay.map((d) => d.label),
+      datasets: [
+        { label: 'Prévu', data: perDay.map((d) => d.planned), backgroundColor: '#e0e7ff', borderRadius: 8 },
+        { label: 'Fait', data: perDay.map((d) => d.done), backgroundColor: '#6366f1', borderRadius: 8 },
+      ],
+    },
+    options: { maintainAspectRatio: false, scales: { y: { grid, ticks: { callback: (v) => `${v}h` } }, x: { grid: { display: false } } } },
+  });
+
+  drawChart('chart-rate', {
+    type: 'line',
+    data: {
+      labels: perDay.map((d) => d.label),
+      datasets: [{
+        label: 'Réalisation', data: perDay.map((d) => d.rate), borderColor: '#fb7185',
+        backgroundColor: 'rgba(251,113,133,.15)', fill: true, tension: 0.35, spanGaps: true, pointRadius: 4,
+      }],
+    },
+    options: {
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: { y: { min: 0, max: 100, grid, ticks: { callback: (v) => `${v} %` } }, x: { grid: { display: false } } },
+    },
+  });
+
+  const first = state.sessions[0] ? new Date(state.sessions[0].starts_at) : now;
+  const weeks = Math.max(1, (now - first) / (7 * DAY));
+  const subs = [...subjects.values()];
+  drawChart('chart-subjects', {
+    type: 'bar',
+    data: {
+      labels: subs.map((s) => s.name),
+      datasets: [
+        { label: 'Moyenne', data: subs.map((s) => sum(state.sessions.filter((x) => x.subject_id === s.id), workedMin) / 60 / weeks), backgroundColor: subs.map((s) => s.color), borderRadius: 6 },
+        { label: 'Objectif', data: subs.map((s) => s.weekly_target_min / 60), backgroundColor: subs.map((s) => `${s.color}33`), borderRadius: 6 },
+      ],
+    },
+    options: { indexAxis: 'y', maintainAspectRatio: false, scales: { x: { grid, ticks: { callback: (v) => `${v}h` } }, y: { grid: { display: false } } } },
+  });
+
+  const recent = state.sessions.filter((s) => new Date(s.starts_at) > addDays(now, -30));
+  const split = subs.map((s) => ({ s, min: sum(recent.filter((x) => x.subject_id === s.id), workedMin) })).filter((x) => x.min > 0);
+  drawChart('chart-split', {
+    type: 'doughnut',
+    data: split.length
+      ? { labels: split.map((x) => x.s.name), datasets: [{ data: split.map((x) => Math.round(x.min / 6) / 10), backgroundColor: split.map((x) => x.s.color), borderWidth: 2 }] }
+      : { labels: ['Rien encore'], datasets: [{ data: [1], backgroundColor: ['#f1ede6'] }] },
+    options: { maintainAspectRatio: false, cutout: '62%', plugins: { legend: { position: 'right' } } },
+  });
+}
+
+/* ---------- Pomodoro ---------- */
+
+const pomo = { mode: 'focus', total: FOCUS_MIN * 60, left: FOCUS_MIN * 60, endAt: null, timer: null, focusCount: 0 };
+const MODES = { focus: ['Concentration', FOCUS_MIN], short: ['Pause courte', SHORT_MIN], long: ['Pause longue', LONG_MIN] };
+
+const pomoLog = () => JSON.parse(localStorage.getItem(POMO_KEY) || '{}');
+
+function logFocus(sessionId, minutes) {
+  if (!sessionId) return;
+  const log = pomoLog();
+  localStorage.setItem(POMO_KEY, JSON.stringify({ ...log, [sessionId]: (log[sessionId] ?? 0) + minutes }));
+}
+
+function renderPomoOptions(now, subjects) {
+  const select = $('pomo-session');
+  const current = select.value;
+  const todays = state.sessions.filter((s) => !s.done && dayKey(new Date(s.starts_at)) === dayKey(now));
+  select.innerHTML = '<option value="">Séance libre</option>'
+    + todays.map((s) => `<option value="${esc(s.id)}">${fmtTime(new Date(s.starts_at))} · ${esc(subjects.get(s.subject_id)?.name)} — ${esc(s.title)}</option>`).join('');
+  select.value = todays.some((s) => s.id === current) ? current : '';
+  renderPomo();
+}
+
+function renderPomo() {
+  const mm = String(Math.floor(pomo.left / 60)).padStart(2, '0');
+  const ss = String(pomo.left % 60).padStart(2, '0');
+  $('pomo-time').textContent = `${mm}:${ss}`;
+  $('pomo-mode').textContent = MODES[pomo.mode][0];
+  $('ring').style.strokeDashoffset = String(RING * (1 - pomo.left / pomo.total));
+  $('pomo-toggle').textContent = pomo.timer ? 'Pause' : 'Démarrer';
+  document.querySelector('.pomo').classList.toggle('break', pomo.mode !== 'focus');
+  document.title = pomo.timer ? `${mm}:${ss} · ${MODES[pomo.mode][0]}` : 'Bureau de Matthéo';
+  const session = state?.sessions.find((s) => s.id === $('pomo-session').value);
+  const done = Math.floor((pomoLog()[session?.id] ?? 0) / FOCUS_MIN);
+  $('pomo-count').textContent = session ? `🍅 ${done} / ${session.pomodoros || '?'}` : `🍅 ${pomo.focusCount} aujourd'hui`;
+}
+
+function setMode(mode) {
+  clearInterval(pomo.timer);
+  Object.assign(pomo, { mode, total: MODES[mode][1] * 60, left: MODES[mode][1] * 60, timer: null, endAt: null });
+  renderPomo();
+}
+
+function beep() {
+  try {
+    const ctx = new AudioContext();
+    [0, 0.25, 0.5].forEach((t, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = [660, 880, 990][i];
+      gain.gain.setValueAtTime(0.2, ctx.currentTime + t);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.22);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(ctx.currentTime + t);
+      osc.stop(ctx.currentTime + t + 0.25);
+    });
+  } catch (err) {
+    console.warn('Son indisponible', err);
+  }
+}
+
+function finishPhase(counted) {
+  if (pomo.mode === 'focus' && counted) {
+    pomo.focusCount += 1;
+    logFocus($('pomo-session').value, FOCUS_MIN);
+  }
+  if (counted) beep();
+  const next = pomo.mode !== 'focus' ? 'focus' : pomo.focusCount % LONG_EVERY === 0 ? 'long' : 'short';
+  setMode(next);
+}
+
+function togglePomo() {
+  if (pomo.timer) {
+    clearInterval(pomo.timer);
+    pomo.timer = null;
+  } else {
+    pomo.endAt = Date.now() + pomo.left * 1000;
+    pomo.timer = setInterval(() => {
+      pomo.left = Math.max(0, Math.round((pomo.endAt - Date.now()) / 1000));
+      if (pomo.left === 0) finishPhase(true); else renderPomo();
+    }, 500);
+  }
+  renderPomo();
+}
+
+/* ---------- Divers ---------- */
+
+let toastTimer = null;
+function toast(message) {
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 2600);
+}
+
+function onListChange(e) {
+  const li = e.target.closest('.session');
+  if (li && e.target.type === 'checkbox') setDone(li.dataset.id, e.target.checked);
+}
+
+$('today-list').addEventListener('change', onListChange);
+$('late-list').addEventListener('change', onListChange);
+$('pomo-toggle').addEventListener('click', togglePomo);
+$('pomo-reset').addEventListener('click', () => setMode(pomo.mode));
+$('pomo-skip').addEventListener('click', () => finishPhase(false));
+$('pomo-session').addEventListener('change', renderPomo);
+$('refresh').addEventListener('click', () => load().then(() => toast('À jour')).catch((err) => toast(err.message)));
+
+load().catch((err) => {
+  console.error(err);
+  $('recap-body').textContent = `Impossible de charger les données : ${err.message}`;
+});

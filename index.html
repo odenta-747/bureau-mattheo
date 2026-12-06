@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bureau de Matthéo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- Code d'accès -->
+  <dialog id="gate" class="sheet">
+    <form id="gate-form" method="dialog">
+      <h2 id="gate-title">Entre ton code</h2>
+      <p id="gate-help" class="muted">Le code protège tes données. Il reste mémorisé sur cet appareil.</p>
+      <label class="sr-only" for="gate-pin">Code</label>
+      <input id="gate-pin" type="password" autocomplete="current-password" minlength="6" required>
+      <p id="gate-error" class="error" role="alert"></p>
+      <button class="btn btn-primary" type="submit">Ouvrir</button>
+    </form>
+  </dialog>
+
+  <!-- Validation d'une séance -->
+  <dialog id="done-dialog" class="sheet">
+    <form id="done-form" method="dialog">
+      <h2>Séance terminée 🎉</h2>
+      <p id="done-title" class="muted"></p>
+      <label for="done-minutes">Temps réellement travaillé (minutes)</label>
+      <input id="done-minutes" type="number" min="0" max="720" step="5" required>
+      <div class="row">
+        <button class="btn btn-primary" value="ok" type="submit">Valider</button>
+        <button class="btn" value="cancel" formnovalidate>Annuler</button>
+      </div>
+    </form>
+  </dialog>
+
+  <header class="topbar">
+    <div class="brand"><span class="logo">B</span> Bureau de Matthéo</div>
+    <div class="topbar-right">
+      <span id="today-label" class="muted"></span>
+      <a class="btn btn-ghost" href="https://calendar.google.com/calendar/r/week" target="_blank" rel="noopener">📅 Google Calendar</a>
+      <button id="refresh" class="btn btn-ghost" type="button" aria-label="Actualiser">↻</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="hero">
+      <article class="card recap">
+        <p class="eyebrow">Récap du matin</p>
+        <h1 id="greeting">Bonjour Matthéo</h1>
+        <div id="recap-body" class="recap-body muted">Le récap arrive chaque nuit à 2h.</div>
+      </article>
+      <article class="card exam-card">
+        <p class="eyebrow">Prochain contrôle</p>
+        <div id="next-exam" class="next-exam muted">Aucun contrôle prévu.</div>
+      </article>
+    </section>
+
+    <section class="kpis">
+      <article class="card kpi"><span class="kpi-label">Cette semaine</span><span id="kpi-week" class="kpi-value">—</span><span id="kpi-week-sub" class="kpi-sub"></span></article>
+      <article class="card kpi"><span class="kpi-label">Réalisation (7 j)</span><span id="kpi-rate" class="kpi-value">—</span><span id="kpi-rate-sub" class="kpi-sub"></span></article>
+      <article class="card kpi"><span class="kpi-label">Série</span><span id="kpi-streak" class="kpi-value">—</span><span class="kpi-sub">jours d'affilée</span></article>
+      <article class="card kpi"><span class="kpi-label">Aujourd'hui</span><span id="kpi-today" class="kpi-value">—</span><span id="kpi-today-sub" class="kpi-sub"></span></article>
+    </section>
+
+    <section class="split">
+      <article class="card">
+        <div class="card-head"><h2>Séances du jour</h2><span class="muted small">Coche quand c'est fait</span></div>
+        <ul id="today-list" class="sessions"></ul>
+        <div id="late-wrap" hidden>
+          <h3 class="sub">À rattraper <span class="muted small">— replacées automatiquement à 2h</span></h3>
+          <ul id="late-list" class="sessions"></ul>
+        </div>
+      </article>
+
+      <article class="card pomo">
+        <div class="card-head"><h2>Pomodoro</h2><span id="pomo-count" class="muted small"></span></div>
+        <label class="sr-only" for="pomo-session">Séance</label>
+        <select id="pomo-session"></select>
+        <div class="pomo-ring">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-bg" cx="60" cy="60" r="52"/>
+            <circle id="ring" class="ring-fg" cx="60" cy="60" r="52"/>
+          </svg>
+          <div class="pomo-center">
+            <span id="pomo-time" aria-live="polite">25:00</span>
+            <span id="pomo-mode" class="muted small">Concentration</span>
+          </div>
+        </div>
+        <div class="row center">
+          <button id="pomo-reset" class="btn" type="button">Réinitialiser</button>
+          <button id="pomo-toggle" class="btn btn-primary" type="button">Démarrer</button>
+          <button id="pomo-skip" class="btn" type="button">Passer</button>
+        </div>
+      </article>
+    </section>
+
+    <section class="charts">
+      <article class="card"><h2>Heures par jour</h2><p class="muted small">14 derniers jours · fait vs prévu</p><div class="chart"><canvas id="chart-hours"></canvas></div></article>
+      <article class="card"><h2>Taux de réalisation</h2><p class="muted small">% des séances prévues faites, par jour</p><div class="chart"><canvas id="chart-rate"></canvas></div></article>
+      <article class="card"><h2>Moyenne par matière</h2><p class="muted small">Heures par semaine depuis le début · objectif en clair</p><div class="chart"><canvas id="chart-subjects"></canvas></div></article>
+      <article class="card"><h2>Répartition</h2><p class="muted small">Temps travaillé sur 30 jours</p><div class="chart"><canvas id="chart-split"></canvas></div></article>
+    </section>
+
+    <section class="card">
+      <h2>Contrôles à venir</h2>
+      <ul id="exam-list" class="exams"></ul>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
