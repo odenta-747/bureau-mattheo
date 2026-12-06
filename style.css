@@ -44,6 +44,8 @@ h2 { font-size: 18px; font-weight: 600; }
 .topbar-right { display: flex; align-items: center; gap: 8px; }
 
 .page { padding: 0 clamp(16px, 4vw, 40px) 48px; display: grid; gap: 20px; max-width: 1280px; margin: 0 auto; }
+/* Un contenu large (menu, graphique) ne doit jamais élargir la grille. */
+.page > *, .hero > *, .kpis > *, .split > *, .charts > * { min-width: 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: var(--shadow); }
 .card-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
 .eyebrow { margin: 0 0 6px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--primary); }
@@ -100,7 +102,7 @@ h2 { font-size: 18px; font-weight: 600; }
 
 /* Pomodoro */
 .pomo { display: flex; flex-direction: column; gap: 14px; }
-.pomo select { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); font: inherit; background: #fff; }
+.pomo select { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); font: inherit; background: #fff; text-overflow: ellipsis; }
 .pomo-ring { position: relative; width: min(240px, 70%); margin: 4px auto; }
 .pomo-ring svg { width: 100%; transform: rotate(-90deg); }
 .ring-bg { fill: none; stroke: #f1ede6; stroke-width: 9; }
@@ -136,7 +138,8 @@ h2 { font-size: 18px; font-weight: 600; }
 @media (max-width: 900px) {
   .hero, .split, .charts { grid-template-columns: 1fr; }
   .kpis { grid-template-columns: repeat(2, 1fr); }
-  .topbar-right .muted { display: none; }
+  .topbar-right .muted, .hide-sm { display: none; }
+  .topbar .btn-ghost { padding: 8px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
