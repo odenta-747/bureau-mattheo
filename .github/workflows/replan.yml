@@ -51,8 +51,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue create \
-            --title "Replanning de 2h en échec ($(date +%F))" \
-            --body "Le job a échoué : $RUN_URL
+          TITLE="Replanning de 2h en échec ($(date +%F))"
+          BODY="Le job a échoué : $RUN_URL
 
           Pour Copilot : lis les logs, corrige la cause dans scripts/ en gardant les tests verts (node --test \"scripts/*.test.mjs\"), puis ouvre une PR."
+          # Assigne Copilot si son agent est activé sur le compte, sinon crée l'issue sans assignation.
+          gh issue create --title "$TITLE" --body "$BODY" --assignee "@copilot" \
+            || gh issue create --title "$TITLE" --body "$BODY"
