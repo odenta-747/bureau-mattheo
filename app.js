@@ -12,6 +12,7 @@ const SHORT_MIN = 5;
 const LONG_MIN = 15;
 const LONG_EVERY = 4;
 const RING = 2 * Math.PI * 52;
+const APPLE = { blue: '#007aff', green: '#34c759', gray: '#e5e5ea', label: '#1d1d1f', secondary: '#6e6e73', grid: 'rgba(60,60,67,.12)' };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -108,8 +109,7 @@ function renderHeader(now) {
   $('today-label').textContent = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
   if (state.recap) {
     $('recap-body').textContent = state.recap.body;
-    $('recap-body').previousElementSibling.previousElementSibling.textContent =
-      `Récap du ${fmtDay(new Date(`${state.recap.day}T12:00:00`))}`;
+    $('recap-title').textContent = `Récap du ${fmtDay(new Date(`${state.recap.day}T12:00:00`))}`;
   }
 }
 
@@ -136,29 +136,43 @@ function renderExams(now, subjects) {
     : '<li class="empty">Aucun contrôle prévu. Donne-les à Claude avec /planning.</li>';
 }
 
+// ponytail: anneau plafonné à 100 %, pas de second tour comme sur l'Apple Watch.
+function setRing(id, fraction) {
+  const ring = $(id);
+  const length = 2 * Math.PI * ring.r.baseVal.value;
+  const filled = length * Math.min(1, Math.max(0, fraction || 0));
+  ring.style.strokeDasharray = `${filled} ${length}`;
+}
+
 function renderKpis(now) {
   const today = startOfDay(now);
   const monday = addDays(today, -((today.getDay() + 6) % 7));
   const all = state.sessions;
   const week = all.filter((s) => new Date(s.starts_at) >= monday);
   const target = sum(state.subjects, (s) => s.weekly_target_min);
-  $('kpi-week').textContent = fmtHours(sum(week, workedMin));
-  $('kpi-week-sub').textContent = `sur ${fmtHours(target)} visées`;
+  const weekMin = sum(week, workedMin);
+  $('kpi-week').textContent = fmtHours(weekMin);
+  $('kpi-week-sub').textContent = ` / ${fmtHours(target)}`;
+  setRing('ring-week', target ? weekMin / target : 0);
 
   const past7 = all.filter((s) => new Date(s.ends_at) <= now && new Date(s.ends_at) > addDays(now, -7));
   const done7 = past7.filter((s) => s.done).length;
   $('kpi-rate').textContent = past7.length ? `${Math.round((100 * done7) / past7.length)} %` : '—';
-  $('kpi-rate-sub').textContent = `${done7} / ${past7.length} séances`;
+  $('kpi-rate-sub').textContent = ` ${done7}/${past7.length}`;
+  setRing('ring-rate', past7.length ? done7 / past7.length : 0);
 
   const doneDays = new Set(all.filter((s) => s.done).map((s) => dayKey(new Date(s.starts_at))));
   let day = doneDays.has(dayKey(today)) ? today : addDays(today, -1);
   let streak = 0;
   while (doneDays.has(dayKey(day))) { streak += 1; day = addDays(day, -1); }
-  $('kpi-streak').textContent = `${streak} 🔥`;
+  $('kpi-streak').textContent = streak === 1 ? '1 jour' : `${streak} jours`;
 
   const todays = all.filter((s) => dayKey(new Date(s.starts_at)) === dayKey(today));
-  $('kpi-today').textContent = fmtHours(sum(todays, workedMin));
-  $('kpi-today-sub').textContent = `sur ${fmtHours(sum(todays, durMin))} prévues`;
+  const todayDone = sum(todays, workedMin);
+  const todayPlanned = sum(todays, durMin);
+  $('kpi-today').textContent = fmtHours(todayDone);
+  $('kpi-today-sub').textContent = ` / ${fmtHours(todayPlanned)}`;
+  setRing('ring-today', todayPlanned ? todayDone / todayPlanned : 0);
 }
 
 function sessionItem(s, subjects, showDay) {
@@ -173,7 +187,7 @@ function sessionItem(s, subjects, showDay) {
       ${tasks ? `<ul class="s-tasks">${tasks}</ul>` : ''}
     </div>
     <div class="s-right">${showDay ? `${fmtDay(start)}<br>` : ''}${fmtTime(start)} – ${fmtTime(new Date(s.ends_at))}
-      ${s.pomodoros ? `<br>🍅 × ${s.pomodoros}` : ''}${s.done && s.actual_min != null ? `<br>✅ ${fmtHours(s.actual_min)}` : ''}</div>
+      ${s.pomodoros ? `<br>${s.pomodoros} 🍅` : ''}${s.done && s.actual_min != null ? `<br>Fait en ${fmtHours(s.actual_min)}` : ''}</div>
   </li>`;
 }
 
@@ -226,10 +240,15 @@ function drawChart(id, config) {
 
 function renderCharts(now, subjects) {
   if (!window.Chart) return;
-  Chart.defaults.font.family = 'Inter, system-ui, sans-serif';
-  Chart.defaults.color = '#6b7080';
-  Chart.defaults.plugins.legend.labels.boxWidth = 12;
-  const grid = { color: '#f1ede6' };
+  Object.assign(Chart.defaults.font, { family: '-apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif', size: 12 });
+  Chart.defaults.color = APPLE.secondary;
+  Object.assign(Chart.defaults.plugins.legend.labels, { usePointStyle: true, pointStyle: 'circle', boxWidth: 7, boxHeight: 7 });
+  Object.assign(Chart.defaults.plugins.tooltip, {
+    backgroundColor: 'rgba(255,255,255,.97)', titleColor: APPLE.label, bodyColor: APPLE.label,
+    borderColor: APPLE.grid, borderWidth: 1, cornerRadius: 10, padding: 10, boxPadding: 4, usePointStyle: true,
+  });
+  const grid = { color: APPLE.grid, drawTicks: false };
+  const border = { display: false };
 
   const days = Array.from({ length: 14 }, (_, i) => addDays(startOfDay(now), i - 13));
   const perDay = days.map((d) => {
@@ -248,11 +267,16 @@ function renderCharts(now, subjects) {
     data: {
       labels: perDay.map((d) => d.label),
       datasets: [
-        { label: 'Prévu', data: perDay.map((d) => d.planned), backgroundColor: '#e0e7ff', borderRadius: 8 },
-        { label: 'Fait', data: perDay.map((d) => d.done), backgroundColor: '#6366f1', borderRadius: 8 },
+        // Barres superposées : le bleu « fait » remplit le gris « prévu ».
+        { label: 'Prévu', data: perDay.map((d) => d.planned), backgroundColor: APPLE.gray, borderRadius: 6, order: 2 },
+        { label: 'Fait', data: perDay.map((d) => d.done), backgroundColor: APPLE.blue, borderRadius: 6, order: 1 },
       ],
     },
-    options: { maintainAspectRatio: false, scales: { y: { grid, ticks: { callback: (v) => `${v}h` } }, x: { grid: { display: false } } } },
+    options: {
+      maintainAspectRatio: false,
+      datasets: { bar: { grouped: false, barPercentage: 0.6 } },
+      scales: { y: { position: 'right', grid, border, ticks: { callback: (v) => `${v}h` } }, x: { grid: { display: false }, border } },
+    },
   });
 
   drawChart('chart-rate', {
@@ -260,14 +284,15 @@ function renderCharts(now, subjects) {
     data: {
       labels: perDay.map((d) => d.label),
       datasets: [{
-        label: 'Réalisation', data: perDay.map((d) => d.rate), borderColor: '#fb7185',
-        backgroundColor: 'rgba(251,113,133,.15)', fill: true, tension: 0.35, spanGaps: true, pointRadius: 4,
+        label: 'Réalisation', data: perDay.map((d) => d.rate), borderColor: APPLE.green, borderWidth: 2.5,
+        backgroundColor: 'rgba(52,199,89,.12)', fill: true, tension: 0.35, spanGaps: true,
+        pointRadius: 3, pointBackgroundColor: '#fff', pointBorderColor: APPLE.green,
       }],
     },
     options: {
       maintainAspectRatio: false,
       plugins: { legend: { display: false } },
-      scales: { y: { min: 0, max: 100, grid, ticks: { callback: (v) => `${v} %` } }, x: { grid: { display: false } } },
+      scales: { y: { position: 'right', min: 0, max: 100, grid, border, ticks: { callback: (v) => `${v} %` } }, x: { grid: { display: false }, border } },
     },
   });
 
@@ -283,7 +308,7 @@ function renderCharts(now, subjects) {
         { label: 'Objectif', data: subs.map((s) => s.weekly_target_min / 60), backgroundColor: subs.map((s) => `${s.color}33`), borderRadius: 6 },
       ],
     },
-    options: { indexAxis: 'y', maintainAspectRatio: false, scales: { x: { grid, ticks: { callback: (v) => `${v}h` } }, y: { grid: { display: false } } } },
+    options: { indexAxis: 'y', maintainAspectRatio: false, scales: { x: { grid, border, ticks: { callback: (v) => `${v}h` } }, y: { grid: { display: false }, border } } },
   });
 
   const recent = state.sessions.filter((s) => new Date(s.starts_at) > addDays(now, -30));
@@ -291,9 +316,9 @@ function renderCharts(now, subjects) {
   drawChart('chart-split', {
     type: 'doughnut',
     data: split.length
-      ? { labels: split.map((x) => x.s.name), datasets: [{ data: split.map((x) => Math.round(x.min / 6) / 10), backgroundColor: split.map((x) => x.s.color), borderWidth: 2 }] }
-      : { labels: ['Rien encore'], datasets: [{ data: [1], backgroundColor: ['#f1ede6'] }] },
-    options: { maintainAspectRatio: false, cutout: '62%', plugins: { legend: { position: 'right' } } },
+      ? { labels: split.map((x) => x.s.name), datasets: [{ data: split.map((x) => Math.round(x.min / 6) / 10), backgroundColor: split.map((x) => x.s.color), borderWidth: 0, spacing: 2, borderRadius: 4 }] }
+      : { labels: ['Rien encore'], datasets: [{ data: [1], backgroundColor: [APPLE.gray], borderWidth: 0 }] },
+    options: { maintainAspectRatio: false, cutout: '72%', plugins: { legend: { position: 'right' } } },
   });
 }
 
@@ -326,7 +351,9 @@ function renderPomo() {
   $('pomo-time').textContent = `${mm}:${ss}`;
   $('pomo-mode').textContent = MODES[pomo.mode][0];
   $('ring').style.strokeDashoffset = String(RING * (1 - pomo.left / pomo.total));
-  $('pomo-toggle').textContent = pomo.timer ? 'Pause' : 'Démarrer';
+  const running = Boolean(pomo.timer);
+  $('pomo-toggle').textContent = running ? 'Pause' : pomo.left < pomo.total ? 'Reprendre' : 'Démarrer';
+  $('pomo-toggle').classList.toggle('running', running);
   document.querySelector('.pomo').classList.toggle('break', pomo.mode !== 'focus');
   document.title = pomo.timer ? `${mm}:${ss} · ${MODES[pomo.mode][0]}` : 'Bureau de Matthéo';
   const session = state?.sessions.find((s) => s.id === $('pomo-session').value);
