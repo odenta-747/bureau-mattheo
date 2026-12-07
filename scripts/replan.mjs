@@ -43,7 +43,7 @@ async function googleToken() {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const unsigned = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({
     iss: key.client_email,
-    scope: 'https://www.googleapis.com/auth/calendar.events',
+    scope: 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy',
     aud: 'https://oauth2.googleapis.com/token',
     iat,
     exp: iat + 3600,
@@ -70,6 +70,23 @@ async function busyFromCalendar(token, from, to) {
   return items
     .filter((e) => e.start?.dateTime && e.transparency !== 'transparent' && e.status !== 'cancelled')
     .map((e) => ({ start: new Date(e.start.dateTime), end: new Date(e.end.dateTime) }));
+}
+
+// Agendas perso (sport, rendez-vous…) partagés avec le compte de service en « disponibilité seulement ».
+async function busyFromOtherCalendars(token, from, to) {
+  const ids = (process.env.BUSY_CALENDAR_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+  if (!ids.length) return [];
+  const res = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timeMin: from.toISOString(), timeMax: to.toISOString(), items: ids.map((id) => ({ id })) }),
+  });
+  if (!res.ok) throw new Error(`Google freeBusy ${res.status} : ${await res.text()}`);
+  const { calendars = {} } = await res.json();
+  return Object.values(calendars).flatMap((cal, i) => {
+    if (cal.errors?.length) throw new Error(`Agenda n°${i + 1} de BUSY_CALENDAR_IDS illisible (${cal.errors[0].reason}) : partage-le avec le compte de service`);
+    return (cal.busy ?? []).map((b) => ({ start: new Date(b.start), end: new Date(b.end) }));
+  });
 }
 
 async function busyFromIcs(url, from, to) {
@@ -160,9 +177,10 @@ async function main() {
   const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
   const horizon = new Date(+now + config.horizonDays * DAY);
   const token = await googleToken();
-  const [classes, events] = await Promise.all([
+  const [classes, events, personal] = await Promise.all([
     busyFromIcs(env('EDT_ICS_URL'), now, horizon),
     busyFromCalendar(token, now, horizon),
+    busyFromOtherCalendars(token, now, horizon),
   ]);
 
   const late = state.sessions.filter((s) => !s.done && new Date(s.ends_at) < now);
@@ -177,7 +195,7 @@ async function main() {
       const key = dayKey(new Date(s.starts_at));
       return { ...acc, [key]: (acc[key] ?? 0) + durMin(s) };
     }, {});
-  const slots = freeSlots({ from: now, to: horizon, windows: config.windows, busy: [...classes, ...events], bufferMin: config.bufferMin });
+  const slots = freeSlots({ from: now, to: horizon, windows: config.windows, busy: [...classes, ...events, ...personal], bufferMin: config.bufferMin });
   const { placed, unplaced } = placeSessions({
     sessions: missed.map((s) => ({ ...s, durationMin: durMin(s) })),
     slots,

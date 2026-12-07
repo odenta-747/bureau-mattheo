@@ -11,6 +11,8 @@ const FOCUS_MIN = 25;
 const SHORT_MIN = 5;
 const LONG_MIN = 15;
 const LONG_EVERY = 4;
+// Lien depuis l'agenda : ?seance=<id> affiche le jour de cette séance (suit les déplacements de 2h).
+const FOCUS_ID = new URLSearchParams(location.search).get('seance');
 const RING = 2 * Math.PI * 52;
 const APPLE = { blue: '#007aff', green: '#34c759', gray: '#e5e5ea', label: '#1d1d1f', secondary: '#6e6e73', grid: 'rgba(60,60,67,.12)' };
 
@@ -191,9 +193,15 @@ function sessionItem(s, subjects, showDay) {
   </li>`;
 }
 
+let focusShown = false;
+
 function renderSessions(now, subjects) {
-  const today = dayKey(now);
-  const todays = state.sessions.filter((s) => dayKey(new Date(s.starts_at)) === today);
+  const focus = state.sessions.find((s) => s.id === FOCUS_ID);
+  const viewDay = focus ? new Date(focus.starts_at) : now;
+  const isToday = dayKey(viewDay) === dayKey(now);
+  $('h-today').textContent = isToday ? 'Séances du jour' : `Séances du ${fmtDay(viewDay)}`;
+  $('today-hint').innerHTML = isToday ? "Coche quand c'est fait" : '<a href="./">Revenir à aujourd\'hui</a>';
+  const todays = state.sessions.filter((s) => dayKey(new Date(s.starts_at)) === dayKey(viewDay));
   const late = state.sessions.filter((s) => !s.done
     && new Date(s.ends_at) < startOfDay(now) && new Date(s.starts_at) > addDays(now, -7));
   $('today-list').innerHTML = todays.length
@@ -201,6 +209,10 @@ function renderSessions(now, subjects) {
     : '<li class="empty">Rien de prévu aujourd\'hui. Profite ou lance /planning 😉</li>';
   $('late-wrap').hidden = !late.length;
   $('late-list').innerHTML = late.map((s) => sessionItem(s, subjects, true)).join('');
+  if (focus && !focusShown) {
+    focusShown = true;
+    requestAnimationFrame(() => document.querySelector(`[data-id="${CSS.escape(focus.id)}"]`)?.scrollIntoView({ block: 'center' }));
+  }
 }
 
 function askMinutes(session) {
