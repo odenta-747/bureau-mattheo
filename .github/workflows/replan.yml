@@ -3,9 +3,12 @@ name: Replanning de 2h
 on:
   schedule:
     # Cron en UTC : 00:00 et 01:00 UTC couvrent 2h à Paris en été comme en hiver.
-    # Le script n'agit qu'une fois par jour, entre 2h et 6h (heure de Paris).
+    # GitHub retarde ou saute parfois ces crons : 03:00 et 05:00 UTC servent de secours.
+    # Le script n'agit qu'une fois par jour, à partir de 2h (heure de Paris).
     - cron: '0 0 * * *'
     - cron: '0 1 * * *'
+    - cron: '0 3 * * *'
+    - cron: '0 5 * * *'
   workflow_dispatch:
     inputs:
       force:

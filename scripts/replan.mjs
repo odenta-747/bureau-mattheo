@@ -6,8 +6,10 @@ import { parseIcs, freeSlots, byUrgency, placeSessions, dayKey } from './plan.mj
 
 const MIN = 60_000;
 const DAY = 86_400_000;
-const RUN_FROM_HOUR = 2; // le cron GitHub peut partir en retard : on accepte 2h–6h, une fois par jour
-const RUN_UNTIL_HOUR = 6;
+// Le cron GitHub part souvent avec plusieurs heures de retard : on accepte de 2h à minuit.
+// La récap du jour (has_recap) garantit un seul passage par jour.
+const RUN_FROM_HOUR = 2;
+const RUN_UNTIL_HOUR = 24;
 const MAX_MOVES = 5; // au-delà, la séance n'est plus déplacée : à revoir avec Claude
 const AI_MODEL = 'openai/gpt-4.1-mini';
 
@@ -84,7 +86,11 @@ async function busyFromOtherCalendars(token, from, to) {
   if (!res.ok) throw new Error(`Google freeBusy ${res.status} : ${await res.text()}`);
   const { calendars = {} } = await res.json();
   return Object.values(calendars).flatMap((cal, i) => {
-    if (cal.errors?.length) throw new Error(`Agenda n°${i + 1} de BUSY_CALENDAR_IDS illisible (${cal.errors[0].reason}) : partage-le avec le compte de service`);
+    // Un agenda perso illisible ne doit pas bloquer le replanning : on l'ignore et on le signale.
+    if (cal.errors?.length) {
+      console.warn(`Agenda n°${i + 1} de BUSY_CALENDAR_IDS ignoré (${cal.errors[0].reason}) : partage-le avec le compte de service`);
+      return [];
+    }
     return (cal.busy ?? []).map((b) => ({ start: new Date(b.start), end: new Date(b.end) }));
   });
 }
