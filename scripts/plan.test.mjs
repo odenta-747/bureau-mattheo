@@ -2,7 +2,7 @@ process.env.TZ = 'Europe/Paris';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseIcs, freeSlots, byUrgency, placeSessions } from './plan.mjs';
+import { parseIcs, freeSlots, byUrgency, placeSessions, subjectQueues } from './plan.mjs';
 
 const d = (s) => new Date(s);
 const hhmm = (x) => x.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -69,4 +69,46 @@ test('placeSessions respecte la limite par jour, la pause entre séances et sign
   ]);
   assert.deepEqual(unplaced.map((s) => s.id), ['c']);
   assert.equal(slots.length, 2, 'les créneaux reçus ne sont pas modifiés');
+});
+
+test('subjectQueues met la séance ratée avant les suivantes de la matière, jusqu\'au contrôle', () => {
+  const now = d('2026-12-08T09:00:00+01:00');
+  const s = (id, subject_id, starts_at, done = false) => ({ id, subject_id, starts_at, done });
+  const queue = subjectQueues({
+    late: [s('td4', 'meca', '2026-12-07T17:30:00+01:00')],
+    sessions: [
+      s('td5', 'meca', '2026-12-08T17:30:00+01:00'),
+      s('fait', 'meca', '2026-12-09T17:30:00+01:00', true),
+      s('apres', 'meca', '2026-12-13T10:00:00+01:00'),
+      s('algebre', 'vision3d', '2026-12-08T14:00:00+01:00'),
+    ],
+    exams: [{ subject_id: 'meca', starts_at: '2026-12-12T08:00:00+01:00' }],
+    now,
+  });
+  assert.deepEqual(queue.map((q) => q.id), ['td4', 'td5']);
+  assert.equal(queue[0].deadline.toISOString(), '2026-12-12T07:00:00.000Z');
+});
+
+test('placeSessions garde l\'ordre d\'une matière et ne dépasse jamais le contrôle', () => {
+  const slots = [
+    { start: d('2026-12-08T08:00:00+01:00'), end: d('2026-12-08T09:00:00+01:00') },
+    { start: d('2026-12-08T14:00:00+01:00'), end: d('2026-12-08T18:00:00+01:00') },
+    { start: d('2026-12-13T14:00:00+01:00'), end: d('2026-12-13T18:00:00+01:00') },
+  ];
+  const deadline = d('2026-12-12T08:00:00+01:00');
+  const { placed, unplaced } = placeSessions({
+    sessions: [
+      { id: 'td4', subject_id: 'meca', durationMin: 90, deadline },
+      { id: 'td5', subject_id: 'meca', durationMin: 45, deadline },
+      { id: 'td6', subject_id: 'meca', durationMin: 120, deadline },
+    ],
+    slots,
+    plannedByDay: {},
+    maxDailyMin: 240,
+    gapMin: 10,
+  });
+  // td5 tiendrait à 8h, mais il doit suivre td4 (14h-15h30).
+  assert.deepEqual(placed.map((p) => `${p.id} ${hhmm(p.start)}`), ['td4 14:00', 'td5 15:40']);
+  // td6 ne tient plus le 8 (240 min max) et le 13 est après le contrôle.
+  assert.deepEqual(unplaced.map((s) => s.id), ['td6']);
 });

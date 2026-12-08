@@ -2,7 +2,7 @@
 // Lancé par .github/workflows/replan.yml avec TZ=Europe/Paris.
 import { readFile } from 'node:fs/promises';
 import { createSign } from 'node:crypto';
-import { parseIcs, freeSlots, byUrgency, placeSessions, dayKey } from './plan.mjs';
+import { parseIcs, freeSlots, byUrgency, placeSessions, subjectQueues, dayKey } from './plan.mjs';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -71,13 +71,13 @@ async function busyFromCalendar(token, from, to) {
   const { items = [] } = await gcal(token, `/events?${query}`);
   return items
     .filter((e) => e.start?.dateTime && e.transparency !== 'transparent' && e.status !== 'cancelled')
-    .map((e) => ({ start: new Date(e.start.dateTime), end: new Date(e.end.dateTime) }));
+    .map((e) => ({ eventId: e.id, start: new Date(e.start.dateTime), end: new Date(e.end.dateTime) }));
 }
 
 // Agendas perso (sport, rendez-vous…) partagés avec le compte de service en « disponibilité seulement ».
 async function busyFromOtherCalendars(token, from, to) {
   const ids = (process.env.BUSY_CALENDAR_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean);
-  if (!ids.length) return [];
+  if (!ids.length) return { busy: [], unreadable: 0 };
   const res = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -85,14 +85,13 @@ async function busyFromOtherCalendars(token, from, to) {
   });
   if (!res.ok) throw new Error(`Google freeBusy ${res.status} : ${await res.text()}`);
   const { calendars = {} } = await res.json();
-  return Object.values(calendars).flatMap((cal, i) => {
-    // Un agenda perso illisible ne doit pas bloquer le replanning : on l'ignore et on le signale.
-    if (cal.errors?.length) {
-      console.warn(`Agenda n°${i + 1} de BUSY_CALENDAR_IDS ignoré (${cal.errors[0].reason}) : partage-le avec le compte de service`);
-      return [];
-    }
-    return (cal.busy ?? []).map((b) => ({ start: new Date(b.start), end: new Date(b.end) }));
-  });
+  // Un agenda perso illisible ne bloque pas le replanning : on l'ignore et la récap le signale.
+  const cals = Object.values(calendars);
+  const unreadable = cals.filter((cal) => cal.errors?.length).length;
+  if (unreadable) console.warn(`${unreadable} agenda(s) de BUSY_CALENDAR_IDS illisible(s) : partage-les avec le compte de service`);
+  const busy = cals.flatMap((cal) => (cal.errors?.length ? [] : cal.busy ?? [])
+    .map((b) => ({ start: new Date(b.start), end: new Date(b.end) })));
+  return { busy, unreadable };
 }
 
 async function busyFromIcs(url, from, to) {
@@ -103,7 +102,7 @@ async function busyFromIcs(url, from, to) {
 
 /* ---------- Récap ---------- */
 
-function buildFacts({ now, state, moved, unplaced, dropped }) {
+function buildFacts({ now, state, moved, unplaced, dropped, unreadable }) {
   const names = Object.fromEntries(state.subjects.map((s) => [s.id, s.name]));
   const label = (s) => `${names[s.subject_id] ?? s.subject_id} — ${s.title}`;
   const yesterday = dayKey(new Date(+now - DAY));
@@ -126,6 +125,7 @@ function buildFacts({ now, state, moved, unplaced, dropped }) {
     dropped.length ? `Abandonnées (contrôle passé ou déjà trop décalées) :\n${dropped.map((s) => `• ${label(s)}`).join('\n')}` : '',
     today.length ? `Au programme aujourd'hui :\n${today.map((s) => `• ${s.start.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} ${label(s)}`).join('\n')}` : "Rien de prévu aujourd'hui.",
     exams.length ? `Contrôles à venir :\n${exams.join('\n')}` : '',
+    unreadable ? `Attention : ${unreadable} agenda(s) perso non partagé(s) avec le compte de service, leurs créneaux (sport…) n'ont pas été évités.` : '',
   ];
   return lines.filter(Boolean).join('\n\n');
 }
@@ -182,6 +182,17 @@ async function main() {
 
   const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
   const horizon = new Date(+now + config.horizonDays * DAY);
+
+  const late = state.sessions.filter((s) => !s.done && new Date(s.ends_at) < now);
+  const examPassed = (s) => state.exams.some((e) => e.subject_id === s.subject_id
+    && new Date(e.starts_at) > new Date(s.starts_at) && new Date(e.starts_at) < now);
+  const dropped = late.filter((s) => examPassed(s) || s.moved_count >= MAX_MOVES);
+  const missed = byUrgency(late.filter((s) => !dropped.includes(s)), state.exams, now);
+  // Toute la matière est replanifiée dans l'ordre (le TD raté passe avant les suivants), avant son contrôle.
+  const queue = subjectQueues({ late: missed, sessions: state.sessions, exams: state.exams, now });
+  const isLate = new Set(missed.map((s) => s.id));
+  const doneEarly = state.sessions.filter((s) => s.done && new Date(s.starts_at) >= now);
+
   const token = await googleToken();
   const [classes, events, personal] = await Promise.all([
     busyFromIcs(env('EDT_ICS_URL'), now, horizon),
@@ -189,31 +200,49 @@ async function main() {
     busyFromOtherCalendars(token, now, horizon),
   ]);
 
-  const late = state.sessions.filter((s) => !s.done && new Date(s.ends_at) < now);
-  const examPassed = (s) => state.exams.some((e) => e.subject_id === s.subject_id
-    && new Date(e.starts_at) > new Date(s.starts_at) && new Date(e.starts_at) < now);
-  const dropped = late.filter((s) => examPassed(s) || s.moved_count >= MAX_MOVES);
-  const missed = byUrgency(late.filter((s) => !dropped.includes(s)), state.exams, now);
+  // La veille d'un contrôle, la limite de révision par jour passe à maxDailyMinEveOfExam.
+  const maxByDay = Object.fromEntries(state.exams
+    .map((e) => [dayKey(new Date(+new Date(e.starts_at) - DAY)), config.maxDailyMinEveOfExam ?? config.maxDailyMin]));
+  // Les séances replacées et celles faites en avance libèrent leur créneau.
+  const plan = (kept) => {
+    const moving = queue.filter((s) => !kept.has(s.id));
+    const freed = [...moving, ...doneEarly];
+    const freedIds = new Set(freed.map((s) => s.id));
+    const freedEvents = new Set(freed.map((s) => s.gcal_event_id).filter(Boolean));
+    const plannedByDay = state.sessions
+      .filter((s) => new Date(s.starts_at) >= now && !freedIds.has(s.id))
+      .reduce((acc, s) => {
+        const key = dayKey(new Date(s.starts_at));
+        return { ...acc, [key]: (acc[key] ?? 0) + durMin(s) };
+      }, {});
+    const busy = [...classes, ...events.filter((e) => !freedEvents.has(e.eventId)), ...personal.busy];
+    return placeSessions({
+      sessions: moving.map((s) => ({ ...s, durationMin: durMin(s) })),
+      slots: freeSlots({ from: now, to: horizon, windows: config.windows, busy, bufferMin: config.bufferMin }),
+      plannedByDay,
+      maxDailyMin: config.maxDailyMin,
+      maxByDay,
+      gapMin: config.gapMin,
+    });
+  };
+  // ponytail: une passe ; ce qui ne tient pas avant le contrôle part dans la récap « sans créneau »
+  // (à trancher avec Claude), garder son ancien créneau casserait l'ordre de la matière.
+  const kept = new Set();
+  const { placed, unplaced } = plan(kept);
+  const changed = placed.filter((p) => +p.start !== +new Date(queue.find((s) => s.id === p.id).starts_at));
 
-  const plannedByDay = state.sessions
-    .filter((s) => new Date(s.starts_at) >= now)
-    .reduce((acc, s) => {
-      const key = dayKey(new Date(s.starts_at));
-      return { ...acc, [key]: (acc[key] ?? 0) + durMin(s) };
-    }, {});
-  const slots = freeSlots({ from: now, to: horizon, windows: config.windows, busy: [...classes, ...events, ...personal], bufferMin: config.bufferMin });
-  const { placed, unplaced } = placeSessions({
-    sessions: missed.map((s) => ({ ...s, durationMin: durMin(s) })),
-    slots,
-    plannedByDay,
-    maxDailyMin: config.maxDailyMin,
-    gapMin: config.gapMin,
-  });
+  if (process.env.DRY_RUN === '1') {
+    const label = (s) => `${s.title} (${fmtWhen(new Date(s.starts_at))})`;
+    console.log(`Essai à blanc, rien n'est modifié.\n${changed.map((p) => `• ${label(queue.find((s) => s.id === p.id))} → ${fmtWhen(p.start)}`).join('\n')}`
+      + `\nGardées à leur place :\n${queue.filter((s) => kept.has(s.id)).map((s) => `• ${label(s)}`).join('\n') || '• aucune'}`
+      + `\nSans créneau avant le contrôle :\n${unplaced.map((s) => `• ${label(s)}`).join('\n') || '• aucune'}`);
+    return;
+  }
 
   const moved = [];
   const failed = [];
-  for (const p of placed) {
-    const s = missed.find((x) => x.id === p.id);
+  for (const p of changed) {
+    const s = queue.find((x) => x.id === p.id);
     try {
       if (s.gcal_event_id) {
         await gcal(token, `/events/${encodeURIComponent(s.gcal_event_id)}`, {
@@ -228,10 +257,11 @@ async function main() {
     }
   }
 
-  const facts = buildFacts({ now, state, moved, unplaced: [...unplaced, ...failed], dropped });
+  const facts = buildFacts({ now, state, moved, unplaced: [...unplaced, ...failed], dropped, unreadable: personal.unreadable });
   const recap = (await aiRecap(facts)) ?? facts;
   await rpc('bureau_admin_apply', {
-    p_moves: moved.map(({ s, p }) => ({ id: s.id, starts_at: p.start.toISOString(), ends_at: p.end.toISOString() })),
+    // bump : seules les séances ratées comptent pour MAX_MOVES, pas celles décalées pour garder l'ordre.
+    p_moves: moved.map(({ s, p }) => ({ id: s.id, starts_at: p.start.toISOString(), ends_at: p.end.toISOString(), bump: isLate.has(s.id) })),
     p_day: today,
     p_recap: recap,
   });

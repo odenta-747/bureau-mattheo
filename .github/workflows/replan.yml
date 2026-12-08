@@ -15,6 +15,10 @@ on:
         description: 'Relancer même si le récap du jour existe'
         type: boolean
         default: false
+      dry_run:
+        description: 'Essai à blanc : affiche les déplacements sans rien modifier'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +46,7 @@ jobs:
         run: node scripts/replan.mjs
         env:
           FORCE: ${{ inputs.force && '1' || '' }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
           SUPABASE_URL: https://uniummzjbmoyiaodarzi.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GOOGLE_SA_KEY: ${{ secrets.GOOGLE_SA_KEY }}

@@ -76,29 +76,61 @@ export function byUrgency(sessions, exams, now) {
 }
 
 /**
- * Place chaque séance (dans l'ordre donné) dans le premier créneau libre assez long,
- * sans dépasser `maxDailyMin` de révision par jour.
- * @param {{ sessions: { id: string, durationMin: number }[], slots: Interval[],
- *   plannedByDay: Record<string, number>, maxDailyMin: number, gapMin?: number }} p
+ * File de chaque matière en retard : séances ratées puis séances futures non faites avant son
+ * prochain contrôle, dans l'ordre d'origine (le TD4 raté reste avant le TD5), avec ce contrôle pour échéance.
+ * Sans contrôle à venir, seules les séances ratées sont replacées.
+ * @template {{ id: string, subject_id: string, starts_at: string, done: boolean }} S
+ * @param {{ late: S[], sessions: S[], exams: { subject_id: string, starts_at: string }[], now: Date }} p
+ * @returns {Array<S & { deadline: Date | undefined }>} matières dans l'ordre de `late`
  */
-export function placeSessions({ sessions, slots, plannedByDay, maxDailyMin, gapMin = 10 }) {
-  // ponytail: premier créneau libre, sans repousser les séances futures ; ajouter un « bump » des
-  // séances non urgentes si des contrôles se retrouvent souvent sans révision avant.
+export function subjectQueues({ late, sessions, exams, now }) {
+  const byStart = (a, b) => new Date(a.starts_at) - new Date(b.starts_at);
+  const subjects = [...new Set(late.map((s) => s.subject_id))];
+  return subjects.flatMap((subject) => {
+    const deadline = exams
+      .filter((e) => e.subject_id === subject && new Date(e.starts_at) > now)
+      .map((e) => new Date(e.starts_at))
+      .sort((a, b) => a - b)[0];
+    const upcoming = deadline ? sessions.filter((s) => s.subject_id === subject && !s.done
+      && new Date(s.starts_at) >= now && new Date(s.starts_at) < deadline) : [];
+    return [...late.filter((s) => s.subject_id === subject), ...upcoming]
+      .sort(byStart)
+      .map((s) => ({ ...s, deadline }));
+  });
+}
+
+/**
+ * Place chaque séance (dans l'ordre donné) dans le premier créneau libre assez long,
+ * sans dépasser `maxDailyMin` de révision par jour ni son `deadline`.
+ * Les séances d'une même matière restent dans l'ordre : chacune commence après la précédente.
+ * `maxByDay` remplace `maxDailyMin` certains jours (veille de contrôle).
+ * @param {{ sessions: { id: string, subject_id?: string, durationMin: number, deadline?: Date }[], slots: Interval[],
+ *   plannedByDay: Record<string, number>, maxDailyMin: number, maxByDay?: Record<string, number>, gapMin?: number }} p
+ */
+export function placeSessions({ sessions, slots, plannedByDay, maxDailyMin, maxByDay = {}, gapMin = 10 }) {
   let free = slots.map((s) => ({ ...s }));
   let used = { ...plannedByDay };
+  let after = {}; // fin de la dernière séance placée, par matière
   const placed = [];
   const unplaced = [];
   for (const s of sessions) {
     const dur = s.durationMin * MIN;
-    const i = free.findIndex((f) => f.end - f.start >= dur
-      && (used[dayKey(f.start)] ?? 0) + s.durationMin <= maxDailyMin);
+    const startIn = (f) => later(f.start, after[s.subject_id] ?? f.start);
+    const i = free.findIndex((f) => {
+      const end = +startIn(f) + dur;
+      return end <= +f.end && (!s.deadline || end <= +s.deadline)
+        && (used[dayKey(f.start)] ?? 0) + s.durationMin <= (maxByDay[dayKey(f.start)] ?? maxDailyMin);
+    });
     if (i < 0) { unplaced.push(s); continue; }
-    const start = free[i].start;
+    const slot = free[i];
+    const start = startIn(slot);
     const end = new Date(+start + dur);
     placed.push({ id: s.id, start, end });
     used = { ...used, [dayKey(start)]: (used[dayKey(start)] ?? 0) + s.durationMin };
-    const rest = { start: new Date(+end + gapMin * MIN), end: free[i].end };
-    free = [...free.slice(0, i), ...(rest.start < rest.end ? [rest] : []), ...free.slice(i + 1)];
+    after = { ...after, [s.subject_id]: end };
+    const before = { start: slot.start, end: new Date(+start - gapMin * MIN) };
+    const rest = { start: new Date(+end + gapMin * MIN), end: slot.end };
+    free = [...free.slice(0, i), ...[before, rest].filter((f) => f.start < f.end), ...free.slice(i + 1)];
   }
   return { placed, unplaced };
 }
