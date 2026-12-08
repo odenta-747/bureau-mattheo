@@ -4,7 +4,8 @@
 const SUPABASE_URL = 'https://uniummzjbmoyiaodarzi.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_qmqV_2JILR7ZX25XMPOyrg_490e540H';
 const PIN_KEY = 'bureau.pin';
-const POMO_KEY = 'bureau.pomo';
+const OLD_POMO_KEY = 'bureau.pomo';
+const PENDING_KEY = 'bureau.focus.pending';
 const MIN = 60_000;
 const DAY = 86_400_000;
 const FOCUS_MIN = 25;
@@ -34,6 +35,18 @@ const sum = (xs, f) => xs.reduce((acc, x) => acc + f(x), 0);
 
 let state = null;
 const charts = {};
+
+const focusList = () => state?.focus ?? [];
+const focusOf = (id) => sum(focusList().filter((f) => f.session_id === id), (f) => f.minutes);
+// Temps de travail d'un jour : tous ses 🍅 (séances ou libres), plus le temps validé
+// au-delà des 🍅 d'une séance (travail fait sans minuteur), compté au jour de la séance.
+function workedOn(day) {
+  const key = dayKey(day);
+  const pomos = sum(focusList().filter((f) => f.day === key), (f) => f.minutes);
+  const extra = sum(state.sessions.filter((s) => s.done && dayKey(new Date(s.starts_at)) === key),
+    (s) => Math.max(0, workedMin(s) - focusOf(s.id)));
+  return pomos + extra;
+}
 
 /* ---------- Données ---------- */
 
@@ -89,19 +102,25 @@ async function load() {
     localStorage.removeItem(PIN_KEY);
     state = await askPin();
   }
+  localStorage.removeItem(OLD_POMO_KEY);
+  await flushPending();
   render();
 }
 
 /* ---------- Rendu ---------- */
 
+// Jour affiché : celui de la séance ouverte depuis l'agenda (?seance=), sinon aujourd'hui.
+const focusSession = () => state.sessions.find((s) => s.id === FOCUS_ID);
+
 function render() {
   const now = new Date();
   const subjects = new Map(state.subjects.map((s) => [s.id, s]));
+  const viewDay = focusSession() ? new Date(focusSession().starts_at) : now;
   renderHeader(now);
   renderExams(now, subjects);
   renderKpis(now);
-  renderSessions(now, subjects);
-  renderPomoOptions(now, subjects);
+  renderSessions(now, viewDay, subjects);
+  renderPomoOptions(now, viewDay, subjects);
   renderCharts(now, subjects);
 }
 
@@ -150,9 +169,8 @@ function renderKpis(now) {
   const today = startOfDay(now);
   const monday = addDays(today, -((today.getDay() + 6) % 7));
   const all = state.sessions;
-  const week = all.filter((s) => new Date(s.starts_at) >= monday);
   const target = sum(state.subjects, (s) => s.weekly_target_min);
-  const weekMin = sum(week, workedMin);
+  const weekMin = sum(Array.from({ length: 7 }, (_, i) => addDays(monday, i)), workedOn);
   $('kpi-week').textContent = fmtHours(weekMin);
   $('kpi-week-sub').textContent = ` / ${fmtHours(target)}`;
   setRing('ring-week', target ? weekMin / target : 0);
@@ -174,7 +192,7 @@ function renderKpis(now) {
   $('kpi-streak').textContent = streak === 1 ? '1 jour' : `${streak} jours`;
 
   const todays = all.filter((s) => dayKey(new Date(s.starts_at)) === dayKey(today));
-  const todayDone = sum(todays, workedMin);
+  const todayDone = workedOn(today);
   const todayPlanned = sum(todays, durMin);
   $('kpi-today').textContent = fmtHours(todayDone);
   $('kpi-today-sub').textContent = ` / ${fmtHours(todayPlanned)}`;
@@ -199,9 +217,8 @@ function sessionItem(s, subjects, showDay) {
 
 let focusShown = false;
 
-function renderSessions(now, subjects) {
-  const focus = state.sessions.find((s) => s.id === FOCUS_ID);
-  const viewDay = focus ? new Date(focus.starts_at) : now;
+function renderSessions(now, viewDay, subjects) {
+  const focus = focusSession();
   const isToday = dayKey(viewDay) === dayKey(now);
   $('h-today').textContent = isToday ? 'Séances du jour' : `Séances du ${fmtDay(viewDay)}`;
   $('today-hint').innerHTML = isToday ? "Coche quand c'est fait" : '<a href="./">Revenir à aujourd\'hui</a>';
@@ -222,7 +239,7 @@ function renderSessions(now, subjects) {
 function askMinutes(session) {
   const dialog = $('done-dialog');
   $('done-title').textContent = session.title;
-  $('done-minutes').value = pomoLog()[session.id] || Math.round(durMin(session));
+  $('done-minutes').value = focusOf(session.id) || Math.round(durMin(session));
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise((resolve) => {
@@ -276,7 +293,7 @@ function renderCharts(now, subjects) {
     return {
       label: d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }),
       planned: (sum(list, durMin) + sum(misses, (m) => m.minutes)) / 60,
-      done: sum(list, workedMin) / 60,
+      done: workedOn(d) / 60,
       rate: dueCount ? Math.round((100 * due.filter((s) => s.done).length) / dueCount) : null,
     };
   });
@@ -346,21 +363,53 @@ function renderCharts(now, subjects) {
 const pomo = { mode: 'focus', total: FOCUS_MIN * 60, left: FOCUS_MIN * 60, endAt: null, timer: null, focusCount: 0 };
 const MODES = { focus: ['Concentration', FOCUS_MIN], short: ['Pause courte', SHORT_MIN], long: ['Pause longue', LONG_MIN] };
 
-const pomoLog = () => JSON.parse(localStorage.getItem(POMO_KEY) || '{}');
+// 🍅 non envoyés (hors ligne) : gardés ici et renvoyés au prochain chargement.
+const pending = () => JSON.parse(localStorage.getItem(PENDING_KEY) || '[]');
+const sendFocus = (f) => rpc('bureau_log_focus', { p_pin: localStorage.getItem(PIN_KEY), p_session_id: f.session_id, p_day: f.day, p_minutes: f.minutes });
 
-function logFocus(sessionId, minutes) {
-  if (!sessionId) return;
-  const log = pomoLog();
-  localStorage.setItem(POMO_KEY, JSON.stringify({ ...log, [sessionId]: (log[sessionId] ?? 0) + minutes }));
+async function flushPending() {
+  const left = [];
+  for (const f of pending()) {
+    try {
+      await sendFocus(f);
+      state = { ...state, focus: [...focusList(), f] };
+    } catch (err) {
+      if (!err.code) left.push(f); // réseau : on réessaiera ; refus du serveur : abandon
+    }
+  }
+  localStorage.setItem(PENDING_KEY, JSON.stringify(left));
 }
 
-function renderPomoOptions(now, subjects) {
+async function logFocus(sessionId, minutes) {
+  const entry = { session_id: sessionId || null, day: dayKey(new Date()), minutes };
+  state = { ...state, focus: [...focusList(), entry] };
+  render();
+  try {
+    await sendFocus(entry);
+  } catch (err) {
+    if (err.code) { toast(`🍅 non enregistré : ${err.message}`); return; }
+    localStorage.setItem(PENDING_KEY, JSON.stringify([...pending(), entry]));
+    toast('Hors ligne : 🍅 gardé, envoyé au prochain chargement');
+  }
+}
+
+// Séances proposées : celles du jour affiché, d'aujourd'hui et les retards, pour pouvoir s'avancer.
+function renderPomoOptions(now, viewDay, subjects) {
   const select = $('pomo-session');
   const current = select.value;
-  const todays = state.sessions.filter((s) => !s.done && dayKey(new Date(s.starts_at)) === dayKey(now));
+  const days = new Set([dayKey(now), dayKey(viewDay)]);
+  const lateFrom = addDays(now, -7);
+  const options = state.sessions.filter((s) => !s.done && (days.has(dayKey(new Date(s.starts_at)))
+    || (new Date(s.ends_at) < startOfDay(now) && new Date(s.starts_at) > lateFrom)));
+  const label = (s) => {
+    const d = new Date(s.starts_at);
+    return `${dayKey(d) === dayKey(now) ? '' : `${fmtDay(d)} `}${fmtTime(d)} · ${esc(subjects.get(s.subject_id)?.name)} — ${esc(s.title)}`;
+  };
   select.innerHTML = '<option value="">Séance libre</option>'
-    + todays.map((s) => `<option value="${esc(s.id)}">${fmtTime(new Date(s.starts_at))} · ${esc(subjects.get(s.subject_id)?.name)} — ${esc(s.title)}</option>`).join('');
-  select.value = todays.some((s) => s.id === current) ? current : '';
+    + options.map((s) => `<option value="${esc(s.id)}">${label(s)}</option>`).join('');
+  const focus = focusSession();
+  const preferred = current || (focus && !focus.done ? focus.id : '');
+  select.value = options.some((s) => s.id === preferred) ? preferred : '';
   renderPomo();
 }
 
@@ -376,8 +425,11 @@ function renderPomo() {
   document.querySelector('.pomo').classList.toggle('break', pomo.mode !== 'focus');
   document.title = pomo.timer ? `${mm}:${ss} · ${MODES[pomo.mode][0]}` : 'Bureau de Matthéo';
   const session = state?.sessions.find((s) => s.id === $('pomo-session').value);
-  const done = Math.floor((pomoLog()[session?.id] ?? 0) / FOCUS_MIN);
-  $('pomo-count').textContent = session ? `🍅 ${done} / ${session.pomodoros || '?'}` : `🍅 ${pomo.focusCount} aujourd'hui`;
+  const today = dayKey(new Date());
+  const todayCount = focusList().filter((f) => f.day === today).length;
+  $('pomo-count').textContent = session
+    ? `🍅 ${Math.floor(focusOf(session.id) / FOCUS_MIN)} / ${session.pomodoros || '?'}`
+    : `🍅 ${todayCount} aujourd'hui`;
 }
 
 function setMode(mode) {
