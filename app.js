@@ -157,11 +157,15 @@ function renderKpis(now) {
   $('kpi-week-sub').textContent = ` / ${fmtHours(target)}`;
   setRing('ring-week', target ? weekMin / target : 0);
 
-  const past7 = all.filter((s) => new Date(s.ends_at) <= now && new Date(s.ends_at) > addDays(now, -7));
+  // Séances dues sur 7 jours : finies ou déjà cochées, plus celles ratées puis déplacées (comptées non faites).
+  const weekAgo = addDays(now, -7);
+  const past7 = all.filter((s) => (s.done || new Date(s.ends_at) <= now) && new Date(s.starts_at) > weekAgo);
+  const missed7 = (state.misses ?? []).filter((m) => m.day > dayKey(weekAgo)).length;
   const done7 = past7.filter((s) => s.done).length;
-  $('kpi-rate').textContent = past7.length ? `${Math.round((100 * done7) / past7.length)} %` : '—';
-  $('kpi-rate-sub').textContent = ` ${done7}/${past7.length}`;
-  setRing('ring-rate', past7.length ? done7 / past7.length : 0);
+  const due7 = past7.length + missed7;
+  $('kpi-rate').textContent = due7 ? `${Math.round((100 * done7) / due7)} %` : '—';
+  $('kpi-rate-sub').textContent = ` ${done7}/${due7}`;
+  setRing('ring-rate', due7 ? done7 / due7 : 0);
 
   const doneDays = new Set(all.filter((s) => s.done).map((s) => dayKey(new Date(s.starts_at))));
   let day = doneDays.has(dayKey(today)) ? today : addDays(today, -1);
