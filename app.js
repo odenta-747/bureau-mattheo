@@ -265,12 +265,15 @@ function renderCharts(now, subjects) {
   const days = Array.from({ length: 14 }, (_, i) => addDays(startOfDay(now), i - 13));
   const perDay = days.map((d) => {
     const list = state.sessions.filter((s) => dayKey(new Date(s.starts_at)) === dayKey(d));
+    // Une séance ratée puis déplacée reste comptée « prévue, non faite » à son jour d'origine.
+    const misses = (state.misses ?? []).filter((m) => m.day === dayKey(d));
     const due = list.filter((s) => s.done || new Date(s.ends_at) <= now);
+    const dueCount = due.length + misses.length;
     return {
       label: d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }),
-      planned: sum(list, durMin) / 60,
+      planned: (sum(list, durMin) + sum(misses, (m) => m.minutes)) / 60,
       done: sum(list, workedMin) / 60,
-      rate: due.length ? Math.round((100 * due.filter((s) => s.done).length) / due.length) : null,
+      rate: dueCount ? Math.round((100 * due.filter((s) => s.done).length) / dueCount) : null,
     };
   });
 

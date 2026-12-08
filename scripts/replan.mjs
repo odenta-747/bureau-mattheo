@@ -108,6 +108,8 @@ function buildFacts({ now, state, moved, unplaced, dropped, unreadable }) {
   const yesterday = dayKey(new Date(+now - DAY));
   const ofYesterday = state.sessions.filter((s) => dayKey(new Date(s.starts_at)) === yesterday);
   const doneY = ofYesterday.filter((s) => s.done);
+  // Séances ratées hier puis déplacées : toujours comptées comme prévues hier.
+  const missY = (state.misses ?? []).filter((m) => m.day === yesterday);
   const week = state.sessions.filter((s) => s.done && new Date(s.starts_at) > new Date(+now - 7 * DAY));
   const newTimes = Object.fromEntries(moved.map(({ s, p }) => [s.id, p.start]));
   const today = state.sessions
@@ -118,7 +120,7 @@ function buildFacts({ now, state, moved, unplaced, dropped, unreadable }) {
     .filter((e) => new Date(e.starts_at) > now && new Date(e.starts_at) < new Date(+now + 14 * DAY))
     .map((e) => `• ${e.title} : J-${Math.round((new Date(e.starts_at) - now) / DAY)} (${fmtWhen(new Date(e.starts_at))})`);
   const lines = [
-    `Hier : ${doneY.length}/${ofYesterday.length} séances faites, ${fmtHours(doneY.reduce((a, s) => a + (s.actual_min ?? durMin(s)), 0))} travaillées sur ${fmtHours(ofYesterday.reduce((a, s) => a + durMin(s), 0))} prévues.`,
+    `Hier : ${doneY.length}/${ofYesterday.length + missY.length} séances faites, ${fmtHours(doneY.reduce((a, s) => a + (s.actual_min ?? durMin(s)), 0))} travaillées sur ${fmtHours(ofYesterday.reduce((a, s) => a + durMin(s), 0) + missY.reduce((a, m) => a + m.minutes, 0))} prévues.`,
     `7 derniers jours : ${fmtHours(week.reduce((a, s) => a + (s.actual_min ?? durMin(s)), 0))} de révision.`,
     moved.length ? `Séances déplacées :\n${moved.map(({ s, p }) => `• ${label(s)} → ${fmtWhen(p.start)}`).join('\n')}` : 'Aucune séance à déplacer.',
     unplaced.length ? `Sans créneau libre (à replanifier avec Claude) :\n${unplaced.map((s) => `• ${label(s)}`).join('\n')}` : '',
@@ -204,8 +206,8 @@ async function main() {
   const maxByDay = Object.fromEntries(state.exams
     .map((e) => [dayKey(new Date(+new Date(e.starts_at) - DAY)), config.maxDailyMinEveOfExam ?? config.maxDailyMin]));
   // Les séances replacées et celles faites en avance libèrent leur créneau.
-  const plan = (kept) => {
-    const moving = queue.filter((s) => !kept.has(s.id));
+  const plan = () => {
+    const moving = queue;
     const freed = [...moving, ...doneEarly];
     const freedIds = new Set(freed.map((s) => s.id));
     const freedEvents = new Set(freed.map((s) => s.gcal_event_id).filter(Boolean));
@@ -227,33 +229,47 @@ async function main() {
   };
   // ponytail: une passe ; ce qui ne tient pas avant le contrôle part dans la récap « sans créneau »
   // (à trancher avec Claude), garder son ancien créneau casserait l'ordre de la matière.
-  const kept = new Set();
-  const { placed, unplaced } = plan(kept);
+  const { placed, unplaced } = plan();
   const changed = placed.filter((p) => +p.start !== +new Date(queue.find((s) => s.id === p.id).starts_at));
+  // Séance faite en avance : ramenée au moment où elle a été cochée (agenda et tendances au bon jour).
+  const early = state.sessions
+    .filter((s) => s.done && s.done_at && dayKey(new Date(s.done_at)) < dayKey(new Date(s.starts_at)))
+    .map((s) => ({ s, p: { start: new Date(+new Date(s.done_at) - durMin(s) * MIN), end: new Date(s.done_at) } }));
 
   if (process.env.DRY_RUN === '1') {
     const label = (s) => `${s.title} (${fmtWhen(new Date(s.starts_at))})`;
     console.log(`Essai à blanc, rien n'est modifié.\n${changed.map((p) => `• ${label(queue.find((s) => s.id === p.id))} → ${fmtWhen(p.start)}`).join('\n')}`
-      + `\nGardées à leur place :\n${queue.filter((s) => kept.has(s.id)).map((s) => `• ${label(s)}`).join('\n') || '• aucune'}`
+      + `\nFaites en avance, ramenées au jour réel :\n${early.map(({ s, p }) => `• ${label(s)} → ${fmtWhen(p.start)}`).join('\n') || '• aucune'}`
       + `\nSans créneau avant le contrôle :\n${unplaced.map((s) => `• ${label(s)}`).join('\n') || '• aucune'}`);
     return;
   }
 
+  const moveEvent = async ({ s, p }) => {
+    if (!s.gcal_event_id) return;
+    await gcal(token, `/events/${encodeURIComponent(s.gcal_event_id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ start: { dateTime: p.start.toISOString() }, end: { dateTime: p.end.toISOString() } }),
+    });
+  };
   const moved = [];
   const failed = [];
   for (const p of changed) {
     const s = queue.find((x) => x.id === p.id);
     try {
-      if (s.gcal_event_id) {
-        await gcal(token, `/events/${encodeURIComponent(s.gcal_event_id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ start: { dateTime: p.start.toISOString() }, end: { dateTime: p.end.toISOString() } }),
-        });
-      }
+      await moveEvent({ s, p });
       moved.push({ s, p });
     } catch (err) {
       console.error(`Déplacement impossible pour « ${s.title} » :`, err.message);
       failed.push(s);
+    }
+  }
+  const pulled = [];
+  for (const m of early) {
+    try {
+      await moveEvent(m);
+      pulled.push(m);
+    } catch (err) {
+      console.error(`Retour au jour réel impossible pour « ${m.s.title} » :`, err.message);
     }
   }
 
@@ -261,7 +277,7 @@ async function main() {
   const recap = (await aiRecap(facts)) ?? facts;
   await rpc('bureau_admin_apply', {
     // bump : seules les séances ratées comptent pour MAX_MOVES, pas celles décalées pour garder l'ordre.
-    p_moves: moved.map(({ s, p }) => ({ id: s.id, starts_at: p.start.toISOString(), ends_at: p.end.toISOString(), bump: isLate.has(s.id) })),
+    p_moves: [...moved, ...pulled].map(({ s, p }) => ({ id: s.id, starts_at: p.start.toISOString(), ends_at: p.end.toISOString(), bump: isLate.has(s.id) })),
     p_day: today,
     p_recap: recap,
   });
