@@ -2,7 +2,7 @@
 // Lancé par .github/workflows/replan.yml avec TZ=Europe/Paris.
 import { readFile } from 'node:fs/promises';
 import { createSign } from 'node:crypto';
-import { parseIcs, freeSlots, byUrgency, placeSessions, subjectQueues, dayKey } from './plan.mjs';
+import { parseIcs, freeSlots, byUrgency, placeSessions, subjectQueues, dayKey, workedMinutes } from './plan.mjs';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -110,7 +110,9 @@ function buildFacts({ now, state, moved, unplaced, dropped, unreadable }) {
   const doneY = ofYesterday.filter((s) => s.done);
   // Séances ratées hier puis déplacées : toujours comptées comme prévues hier.
   const missY = (state.misses ?? []).filter((m) => m.day === yesterday);
-  const week = state.sessions.filter((s) => s.done && new Date(s.starts_at) > new Date(+now - 7 * DAY));
+  // Temps réel : 🍅 + temps validé hors minuteur (même règle que le site).
+  const workedY = workedMinutes(state, new Set([yesterday]));
+  const workedWeek = workedMinutes(state, new Set(Array.from({ length: 7 }, (_, i) => dayKey(new Date(+now - (i + 1) * DAY)))));
   const newTimes = Object.fromEntries(moved.map(({ s, p }) => [s.id, p.start]));
   const today = state.sessions
     .map((s) => ({ ...s, start: newTimes[s.id] ?? new Date(s.starts_at) }))
@@ -120,8 +122,8 @@ function buildFacts({ now, state, moved, unplaced, dropped, unreadable }) {
     .filter((e) => new Date(e.starts_at) > now && new Date(e.starts_at) < new Date(+now + 14 * DAY))
     .map((e) => `• ${e.title} : J-${Math.round((new Date(e.starts_at) - now) / DAY)} (${fmtWhen(new Date(e.starts_at))})`);
   const lines = [
-    `Hier : ${doneY.length}/${ofYesterday.length + missY.length} séances faites, ${fmtHours(doneY.reduce((a, s) => a + (s.actual_min ?? durMin(s)), 0))} travaillées sur ${fmtHours(ofYesterday.reduce((a, s) => a + durMin(s), 0) + missY.reduce((a, m) => a + m.minutes, 0))} prévues.`,
-    `7 derniers jours : ${fmtHours(week.reduce((a, s) => a + (s.actual_min ?? durMin(s)), 0))} de révision.`,
+    `Hier : ${doneY.length}/${ofYesterday.length + missY.length} séances faites, ${fmtHours(workedY)} travaillées sur ${fmtHours(ofYesterday.reduce((a, s) => a + durMin(s), 0) + missY.reduce((a, m) => a + m.minutes, 0))} prévues.`,
+    `7 derniers jours : ${fmtHours(workedWeek)} de révision.`,
     moved.length ? `Séances déplacées :\n${moved.map(({ s, p }) => `• ${label(s)} → ${fmtWhen(p.start)}`).join('\n')}` : 'Aucune séance à déplacer.',
     unplaced.length ? `Sans créneau libre (à replanifier avec Claude) :\n${unplaced.map((s) => `• ${label(s)}`).join('\n')}` : '',
     dropped.length ? `Abandonnées (contrôle passé ou déjà trop décalées) :\n${dropped.map((s) => `• ${label(s)}`).join('\n')}` : '',

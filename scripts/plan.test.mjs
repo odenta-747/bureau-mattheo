@@ -2,7 +2,7 @@ process.env.TZ = 'Europe/Paris';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseIcs, freeSlots, byUrgency, placeSessions, subjectQueues } from './plan.mjs';
+import { parseIcs, freeSlots, byUrgency, placeSessions, subjectQueues, workedMinutes } from './plan.mjs';
 
 const d = (s) => new Date(s);
 const hhmm = (x) => x.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -111,4 +111,19 @@ test('placeSessions garde l\'ordre d\'une matière et ne dépasse jamais le cont
   assert.deepEqual(placed.map((p) => `${p.id} ${hhmm(p.start)}`), ['td4 14:00', 'td5 15:40']);
   // td6 ne tient plus le 8 (240 min max) et le 13 est après le contrôle.
   assert.deepEqual(unplaced.map((s) => s.id), ['td6']);
+});
+
+test('workedMinutes compte tous les pomodoros du jour et le temps validé hors minuteur, sans doublon', () => {
+  const sessions = [
+    { id: 'a', done: true, actual_min: 60, starts_at: '2026-12-08T16:15:00Z', ends_at: '2026-12-08T17:45:00Z' }, // sans 🍅
+    { id: 'b', done: true, actual_min: 125, starts_at: '2026-12-08T17:55:00Z', ends_at: '2026-12-08T19:40:00Z' }, // 100 min de 🍅
+    { id: 'c', done: false, actual_min: null, starts_at: '2026-12-09T16:15:00Z', ends_at: '2026-12-09T18:15:00Z' }, // avancée la veille
+  ];
+  const f = (session_id, day) => ({ session_id, day, minutes: 25 });
+  const focus = [f('b', '2026-12-08'), f('b', '2026-12-08'), f('b', '2026-12-08'), f('b', '2026-12-08'),
+    f('c', '2026-12-08'), f('c', '2026-12-08'), f(null, '2026-12-08'), f(null, '2026-12-07')];
+  // 8 déc. : 7 🍅 (175) + 60 de « a » + 25 de « b » au-delà de ses 🍅 = 260
+  assert.equal(workedMinutes({ sessions, focus }, new Set(['2026-12-08'])), 260);
+  assert.equal(workedMinutes({ sessions, focus }, new Set(['2026-12-07', '2026-12-08'])), 285);
+  assert.equal(workedMinutes({ sessions }, new Set(['2026-12-08'])), 185);
 });
