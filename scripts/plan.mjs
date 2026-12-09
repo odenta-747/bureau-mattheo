@@ -136,13 +136,13 @@ export function placeSessions({ sessions, slots, plannedByDay, maxDailyMin, maxB
 }
 
 // Temps de travail sur des jours ('YYYY-MM-DD') : tous les 🍅 de ces jours (séances ou libres),
-// plus le temps validé au-delà des 🍅 d'une séance (travail sans minuteur), compté au jour de la séance.
+// plus le temps validé au-delà des 🍅 d'une séance (travail sans minuteur), compté au jour où elle a été cochée.
 // Même règle que workedOn() dans app.js.
 export function workedMinutes({ sessions, focus = [] }, days) {
   const pomosOf = (id) => focus.filter((f) => f.session_id === id).reduce((a, f) => a + f.minutes, 0);
   const pomos = focus.filter((f) => days.has(f.day)).reduce((a, f) => a + f.minutes, 0);
   const extra = sessions
-    .filter((s) => s.done && days.has(dayKey(new Date(s.starts_at))))
+    .filter((s) => s.done && days.has(dayKey(new Date(s.done_at ?? s.starts_at))))
     .reduce((a, s) => a + Math.max(0, (s.actual_min ?? (new Date(s.ends_at) - new Date(s.starts_at)) / 60_000) - pomosOf(s.id)), 0);
   return pomos + extra;
 }

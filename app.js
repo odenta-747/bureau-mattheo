@@ -39,11 +39,11 @@ const charts = {};
 const focusList = () => state?.focus ?? [];
 const focusOf = (id) => sum(focusList().filter((f) => f.session_id === id), (f) => f.minutes);
 // Temps de travail d'un jour : tous ses 🍅 (séances ou libres), plus le temps validé
-// au-delà des 🍅 d'une séance (travail fait sans minuteur), compté au jour de la séance.
+// au-delà des 🍅 d'une séance (travail fait sans minuteur), compté au jour où elle a été cochée.
 function workedOn(day) {
   const key = dayKey(day);
   const pomos = sum(focusList().filter((f) => f.day === key), (f) => f.minutes);
-  const extra = sum(state.sessions.filter((s) => s.done && dayKey(new Date(s.starts_at)) === key),
+  const extra = sum(state.sessions.filter((s) => s.done && dayKey(new Date(s.done_at ?? s.starts_at)) === key),
     (s) => Math.max(0, workedMin(s) - focusOf(s.id)));
   return pomos + extra;
 }
@@ -284,17 +284,33 @@ function renderCharts(now, subjects) {
   const border = { display: false };
 
   const days = Array.from({ length: 14 }, (_, i) => addDays(startOfDay(now), i - 13));
+  // Séance faite en avance : cochée avant son jour prévu d'origine. Elle reste « prévue » à ce jour-là
+  // (même si le replanning l'a ramenée au jour où elle a été faite) et compte en bonus le jour où elle a été faite.
+  const doneDay = (s) => (s.done && s.done_at ? dayKey(new Date(s.done_at)) : null);
+  const isEarly = (s) => Boolean(doneDay(s) && s.planned_on && doneDay(s) < s.planned_on);
+  const slotDay = (s) => (isEarly(s) ? s.planned_on : dayKey(new Date(s.starts_at)));
+  // Premier jour suivi : le jour prévu de la plus ancienne séance.
+  const appStart = state.sessions.reduce((min, s) => {
+    const k = s.planned_on ?? dayKey(new Date(s.starts_at));
+    return k < min ? k : min;
+  }, dayKey(now));
   const perDay = days.map((d) => {
-    const list = state.sessions.filter((s) => dayKey(new Date(s.starts_at)) === dayKey(d));
+    const key = dayKey(d);
+    const list = state.sessions.filter((s) => slotDay(s) === key);
     // Une séance ratée puis déplacée reste comptée « prévue, non faite » à son jour d'origine.
-    const misses = (state.misses ?? []).filter((m) => m.day === dayKey(d));
-    const due = list.filter((s) => s.done || new Date(s.ends_at) <= now);
+    const misses = (state.misses ?? []).filter((m) => m.day === key);
+    const due = list.filter((s) => !isEarly(s) && (s.done || new Date(s.ends_at) <= now));
+    const ahead = state.sessions.filter((s) => isEarly(s) && doneDay(s) === key).length;
     const dueCount = due.length + misses.length;
+    const doneCount = due.filter((s) => s.done).length + ahead;
     return {
       label: d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }),
       planned: (sum(list, durMin) + sum(misses, (m) => m.minutes)) / 60,
       done: workedOn(d) / 60,
-      rate: dueCount ? Math.round((100 * due.filter((s) => s.done).length) / dueCount) : null,
+      // Pas de point avant le début de l'app ; rien de prévu = 100 % ; plafonné à 100 % (l'avance aide à l'atteindre).
+      rate: key < appStart ? null : dueCount ? Math.min(100, Math.round((100 * doneCount) / dueCount)) : 100,
+      doneCount,
+      dueCount,
     };
   });
 
@@ -303,14 +319,14 @@ function renderCharts(now, subjects) {
     data: {
       labels: perDay.map((d) => d.label),
       datasets: [
-        // Barres superposées : le bleu « fait » remplit le gris « prévu ».
-        { label: 'Prévu', data: perDay.map((d) => d.planned), backgroundColor: APPLE.gray, borderRadius: 6, order: 2 },
-        { label: 'Fait', data: perDay.map((d) => d.done), backgroundColor: APPLE.blue, borderRadius: 6, order: 1 },
+        // Barres côte à côte : prévu (gris) puis fait (bleu).
+        { label: 'Prévu', data: perDay.map((d) => d.planned), backgroundColor: APPLE.gray, borderRadius: 6 },
+        { label: 'Fait', data: perDay.map((d) => d.done), backgroundColor: APPLE.blue, borderRadius: 6 },
       ],
     },
     options: {
       maintainAspectRatio: false,
-      datasets: { bar: { grouped: false, barPercentage: 0.6 } },
+      datasets: { bar: { barPercentage: 0.85, categoryPercentage: 0.7 } },
       scales: { y: { position: 'right', grid, border, ticks: { callback: (v) => `${v}h` } }, x: { grid: { display: false }, border } },
     },
   });
@@ -327,7 +343,10 @@ function renderCharts(now, subjects) {
     },
     options: {
       maintainAspectRatio: false,
-      plugins: { legend: { display: false } },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { afterLabel: (ctx) => `${perDay[ctx.dataIndex].doneCount}/${perDay[ctx.dataIndex].dueCount} séances` } },
+      },
       scales: { y: { position: 'right', min: 0, max: 100, grid, border, ticks: { callback: (v) => `${v} %` } }, x: { grid: { display: false }, border } },
     },
   });
