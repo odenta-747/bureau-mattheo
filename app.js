@@ -212,7 +212,7 @@ function sessionItem(s, subjects, showDay) {
       ${tasks ? `<ul class="s-tasks">${tasks}</ul>` : ''}
     </div>
     <div class="s-right">${showDay ? `${fmtDay(start)}<br>` : ''}${fmtTime(start)} – ${fmtTime(new Date(s.ends_at))}
-      ${s.pomodoros ? `<br>${s.pomodoros} 🍅` : ''}${s.done && s.actual_min != null ? `<br>Fait en ${fmtHours(s.actual_min)}` : ''}</div>
+      ${s.pomodoros ? `<br>${s.pomodoros} 🍅${s.focus_min ? ` de ${s.focus_min} min` : ''}` : ''}${s.done && s.actual_min != null ? `<br>Fait en ${fmtHours(s.actual_min)}` : ''}</div>
   </li>`;
 }
 
@@ -458,9 +458,18 @@ function renderPomo() {
     : `🍅 ${todayCount} aujourd'hui`;
 }
 
+// Durées en vigueur : celles de la séance choisie si elle en a (focus_min, break_min), sinon celles de l'appareil.
+function activeDurations() {
+  const s = state?.sessions.find((x) => x.id === $('pomo-session').value);
+  if (!s?.focus_min) return durations;
+  const pause = s.break_min ?? durations.short;
+  return { focus: s.focus_min, short: pause, long: s.break_min ?? durations.long };
+}
+
 function setMode(mode) {
   clearInterval(pomo.timer);
-  Object.assign(pomo, { mode, total: durations[mode] * 60, left: durations[mode] * 60, timer: null, endAt: null });
+  const min = activeDurations()[mode];
+  Object.assign(pomo, { mode, total: min * 60, left: min * 60, timer: null, endAt: null });
   renderPomo();
 }
 
@@ -485,11 +494,16 @@ function beep() {
 function finishPhase(counted) {
   if (pomo.mode === 'focus' && counted) {
     pomo.focusCount += 1;
-    logFocus($('pomo-session').value, Math.round((pomo.total - pomo.left) / 60) || durations.focus);
+    logFocus($('pomo-session').value, Math.round((pomo.total - pomo.left) / 60) || activeDurations().focus);
   }
   if (counted) beep();
   const next = pomo.mode !== 'focus' ? 'focus' : pomo.focusCount % LONG_EVERY === 0 ? 'long' : 'short';
-  setMode(next);
+  setMode(activeDurations()[next] ? next : 'focus'); // pause à 0 : on enchaîne
+}
+
+// Minuteur au repos : il prend tout de suite les durées de la séance choisie.
+function onPomoSessionChange() {
+  if (!pomo.timer && pomo.left === pomo.total) setMode('focus'); else renderPomo();
 }
 
 function togglePomo() {
@@ -517,7 +531,7 @@ function onDurationChange(e) {
   if (!(v >= 1 && v <= DURATION_MAX[k])) { fillDurations(); toast(`Entre 1 et ${DURATION_MAX[k]} min`); return; }
   durations = { ...durations, [k]: v };
   localStorage.setItem(DURATIONS_KEY, JSON.stringify(durations));
-  if (pomo.mode === k && !pomo.timer && pomo.left === pomo.total) setMode(k);
+  if (!pomo.timer && pomo.left === pomo.total) setMode(pomo.mode);
 }
 
 /* ---------- Temps saisi à la main ---------- */
@@ -577,12 +591,25 @@ function onListChange(e) {
   if (li && e.target.type === 'checkbox') setDone(li.dataset.id, e.target.checked);
 }
 
+// Clic sur une séance à faire : elle est choisie dans le minuteur.
+function onListClick(e) {
+  const li = e.target.closest('.session');
+  if (!li || li.classList.contains('done') || e.target.type === 'checkbox') return;
+  const select = $('pomo-session');
+  if (![...select.options].some((o) => o.value === li.dataset.id)) return;
+  select.value = li.dataset.id;
+  onPomoSessionChange();
+  $('h-timer').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 $('today-list').addEventListener('change', onListChange);
 $('late-list').addEventListener('change', onListChange);
 $('pomo-toggle').addEventListener('click', togglePomo);
 $('pomo-reset').addEventListener('click', () => setMode(pomo.mode));
 $('pomo-skip').addEventListener('click', () => finishPhase(false));
-$('pomo-session').addEventListener('change', renderPomo);
+$('pomo-session').addEventListener('change', onPomoSessionChange);
+$('today-list').addEventListener('click', onListClick);
+$('late-list').addEventListener('click', onListClick);
 $('time-open').addEventListener('click', openTimeDialog);
 ['focus', 'short', 'long'].forEach((k) => $(`dur-${k}`).addEventListener('change', onDurationChange));
 fillDurations();
