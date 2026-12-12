@@ -12,9 +12,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;400;500;600;700&display=swap" rel="stylesheet">
   <!-- ?v= : change-le à chaque mise en ligne pour que les navigateurs reprennent la nouvelle version. -->
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=8">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
-  <script src="app.js?v=6" defer></script>
+  <script src="app.js?v=8" defer></script>
 </head>
 <body>
   <!-- Code d'accès -->
@@ -39,6 +39,23 @@
       <input id="done-minutes" type="number" min="0" max="720" step="5" required>
       <div class="alert-actions">
         <button class="alert-btn strong" value="ok" type="submit">Valider</button>
+        <button class="alert-btn" value="cancel" formnovalidate>Annuler</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Temps de travail d'un jour (sans minuteur ou correction) -->
+  <dialog id="time-dialog" class="sheet">
+    <form id="time-form" method="dialog">
+      <h2>Temps de travail</h2>
+      <p class="hint">Pour du travail fait sans minuteur, ou pour corriger le total d'un jour.</p>
+      <label class="field-label" for="time-day">Jour</label>
+      <input id="time-day" type="date" required>
+      <p id="time-current" class="hint"></p>
+      <label class="field-label" for="time-total">Temps total travaillé ce jour (heures:minutes)</label>
+      <input id="time-total" type="time" step="300" required>
+      <div class="alert-actions">
+        <button class="alert-btn strong" value="ok" type="submit">Enregistrer</button>
         <button class="alert-btn" value="cancel" formnovalidate>Annuler</button>
       </div>
     </form>
@@ -147,6 +164,13 @@
             <span>Séance</span>
             <select id="pomo-session"></select>
           </label>
+          <details class="pomo-settings">
+            <summary>Durées</summary>
+            <label class="cell" for="dur-focus"><span>Concentration</span><span><input id="dur-focus" type="number" min="1" max="120" step="1" inputmode="numeric"> min</span></label>
+            <label class="cell" for="dur-short"><span>Pause courte</span><span><input id="dur-short" type="number" min="1" max="60" step="1" inputmode="numeric"> min</span></label>
+            <label class="cell" for="dur-long"><span>Pause longue (tous les 4 🍅)</span><span><input id="dur-long" type="number" min="1" max="60" step="1" inputmode="numeric"> min</span></label>
+          </details>
+          <button id="time-open" class="text-btn" type="button">Ajouter ou corriger du temps</button>
         </div>
       </section>
     </div>

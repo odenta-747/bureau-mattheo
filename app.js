@@ -8,9 +8,10 @@ const OLD_POMO_KEY = 'bureau.pomo';
 const PENDING_KEY = 'bureau.focus.pending';
 const MIN = 60_000;
 const DAY = 86_400_000;
-const FOCUS_MIN = 25;
-const SHORT_MIN = 5;
-const LONG_MIN = 15;
+// Durées du minuteur (minutes), réglables et gardées sur cet appareil.
+const DURATIONS_KEY = 'bureau.pomo.durations';
+const DEFAULT_DURATIONS = { focus: 25, short: 5, long: 15 };
+const DURATION_MAX = { focus: 120, short: 60, long: 60 };
 const LONG_EVERY = 4;
 // Lien depuis l'agenda : ?seance=<id> affiche le jour de cette séance (suit les déplacements de 2h).
 const FOCUS_ID = new URLSearchParams(location.search).get('seance');
@@ -379,8 +380,14 @@ function renderCharts(now, subjects) {
 
 /* ---------- Pomodoro ---------- */
 
-const pomo = { mode: 'focus', total: FOCUS_MIN * 60, left: FOCUS_MIN * 60, endAt: null, timer: null, focusCount: 0 };
-const MODES = { focus: ['Concentration', FOCUS_MIN], short: ['Pause courte', SHORT_MIN], long: ['Pause longue', LONG_MIN] };
+const LABELS = { focus: 'Concentration', short: 'Pause courte', long: 'Pause longue' };
+function loadDurations() {
+  const saved = JSON.parse(localStorage.getItem(DURATIONS_KEY) || '{}');
+  const valid = (k) => Number.isInteger(saved[k]) && saved[k] >= 1 && saved[k] <= DURATION_MAX[k];
+  return Object.fromEntries(Object.keys(DEFAULT_DURATIONS).map((k) => [k, valid(k) ? saved[k] : DEFAULT_DURATIONS[k]]));
+}
+let durations = loadDurations();
+const pomo = { mode: 'focus', total: durations.focus * 60, left: durations.focus * 60, endAt: null, timer: null, focusCount: 0 };
 
 // 🍅 non envoyés (hors ligne) : gardés ici et renvoyés au prochain chargement.
 const pending = () => JSON.parse(localStorage.getItem(PENDING_KEY) || '[]');
@@ -436,24 +443,24 @@ function renderPomo() {
   const mm = String(Math.floor(pomo.left / 60)).padStart(2, '0');
   const ss = String(pomo.left % 60).padStart(2, '0');
   $('pomo-time').textContent = `${mm}:${ss}`;
-  $('pomo-mode').textContent = MODES[pomo.mode][0];
+  $('pomo-mode').textContent = LABELS[pomo.mode];
   $('ring').style.strokeDashoffset = String(RING * (1 - pomo.left / pomo.total));
   const running = Boolean(pomo.timer);
   $('pomo-toggle').textContent = running ? 'Pause' : pomo.left < pomo.total ? 'Reprendre' : 'Démarrer';
   $('pomo-toggle').classList.toggle('running', running);
   document.querySelector('.pomo').classList.toggle('break', pomo.mode !== 'focus');
-  document.title = pomo.timer ? `${mm}:${ss} · ${MODES[pomo.mode][0]}` : 'Bureau de Matthéo';
+  document.title = pomo.timer ? `${mm}:${ss} · ${LABELS[pomo.mode]}` : 'Bureau de Matthéo';
   const session = state?.sessions.find((s) => s.id === $('pomo-session').value);
   const today = dayKey(new Date());
-  const todayCount = focusList().filter((f) => f.day === today).length;
+  const todayCount = focusList().filter((f) => f.day === today && !f.manual).length;
   $('pomo-count').textContent = session
-    ? `🍅 ${Math.floor(focusOf(session.id) / FOCUS_MIN)} / ${session.pomodoros || '?'}`
+    ? `🍅 ${focusList().filter((f) => f.session_id === session.id && !f.manual).length} / ${session.pomodoros || '?'}`
     : `🍅 ${todayCount} aujourd'hui`;
 }
 
 function setMode(mode) {
   clearInterval(pomo.timer);
-  Object.assign(pomo, { mode, total: MODES[mode][1] * 60, left: MODES[mode][1] * 60, timer: null, endAt: null });
+  Object.assign(pomo, { mode, total: durations[mode] * 60, left: durations[mode] * 60, timer: null, endAt: null });
   renderPomo();
 }
 
@@ -478,7 +485,7 @@ function beep() {
 function finishPhase(counted) {
   if (pomo.mode === 'focus' && counted) {
     pomo.focusCount += 1;
-    logFocus($('pomo-session').value, FOCUS_MIN);
+    logFocus($('pomo-session').value, Math.round((pomo.total - pomo.left) / 60) || durations.focus);
   }
   if (counted) beep();
   const next = pomo.mode !== 'focus' ? 'focus' : pomo.focusCount % LONG_EVERY === 0 ? 'long' : 'short';
@@ -497,6 +504,62 @@ function togglePomo() {
     }, 500);
   }
   renderPomo();
+}
+
+function fillDurations() {
+  for (const k of Object.keys(durations)) $(`dur-${k}`).value = durations[k];
+}
+
+// Nouvelle durée : appliquée tout de suite si le minuteur de cette phase n'a pas démarré.
+function onDurationChange(e) {
+  const k = e.target.id.replace('dur-', '');
+  const v = Math.round(Number(e.target.value));
+  if (!(v >= 1 && v <= DURATION_MAX[k])) { fillDurations(); toast(`Entre 1 et ${DURATION_MAX[k]} min`); return; }
+  durations = { ...durations, [k]: v };
+  localStorage.setItem(DURATIONS_KEY, JSON.stringify(durations));
+  if (pomo.mode === k && !pomo.timer && pomo.left === pomo.total) setMode(k);
+}
+
+/* ---------- Temps saisi à la main ---------- */
+
+// Le jour choisi devient ce total : l'écart est enregistré comme ligne « manuelle » (positive ou négative).
+const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const dayOf = (key) => new Date(`${key}T12:00`);
+
+function fillTimeDialog() {
+  const current = Math.round(workedOn(dayOf($('time-day').value)));
+  $('time-current').textContent = `Déjà compté ce jour : ${fmtHours(current)} (🍅 et séances validées).`;
+  $('time-total').value = hhmm(Math.min(current, 23 * 60 + 55));
+}
+
+function openTimeDialog() {
+  const dialog = $('time-dialog');
+  $('time-day').max = dayKey(new Date());
+  $('time-day').min = dayKey(addDays(new Date(), -60));
+  $('time-day').value = dayKey(new Date());
+  fillTimeDialog();
+  dialog.returnValue = '';
+  dialog.showModal();
+}
+
+async function saveTime() {
+  if ($('time-dialog').returnValue !== 'ok') return;
+  const day = $('time-day').value;
+  const [h, m] = $('time-total').value.split(':').map(Number);
+  const delta = h * 60 + m - Math.round(workedOn(dayOf(day)));
+  if (!delta) return;
+  const entry = { session_id: null, day, minutes: delta, manual: true };
+  const before = state;
+  state = { ...state, focus: [...focusList(), entry] };
+  render();
+  try {
+    await rpc('bureau_adjust_day', { p_pin: localStorage.getItem(PIN_KEY), p_day: day, p_minutes: delta });
+    toast(`${fmtDay(dayOf(day))} : ${fmtHours(h * 60 + m)} enregistrées`);
+  } catch (err) {
+    state = before;
+    render();
+    toast(`Non enregistré : ${err.message}`);
+  }
 }
 
 /* ---------- Divers ---------- */
@@ -520,6 +583,11 @@ $('pomo-toggle').addEventListener('click', togglePomo);
 $('pomo-reset').addEventListener('click', () => setMode(pomo.mode));
 $('pomo-skip').addEventListener('click', () => finishPhase(false));
 $('pomo-session').addEventListener('change', renderPomo);
+$('time-open').addEventListener('click', openTimeDialog);
+['focus', 'short', 'long'].forEach((k) => $(`dur-${k}`).addEventListener('change', onDurationChange));
+fillDurations();
+$('time-day').addEventListener('change', fillTimeDialog);
+$('time-dialog').addEventListener('close', saveTime);
 $('refresh').addEventListener('click', () => load().then(() => toast('À jour')).catch((err) => toast(err.message)));
 
 load().catch((err) => {

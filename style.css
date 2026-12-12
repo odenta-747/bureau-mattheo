@@ -266,3 +266,7 @@ h1 { font-size: clamp(32px, 5vw, 40px); line-height: 1.1; font-weight: 700; lett
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+.pomo-settings { width: 100%; }
+.pomo-settings summary { padding: 14px 4px; border-top: .5px solid var(--separator); font-size: 15px; cursor: pointer; }
+.pomo-settings input { width: 4.5em; padding: 4px 6px; border: 0; border-radius: 8px; background: var(--fill); font: inherit; text-align: right; }
